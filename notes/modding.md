@@ -195,6 +195,7 @@ checked as well, when it starts.
 | 32 | the release after v0.3.0 | a card's `finish`, a foil shimmer over the card in its big view ([The manifest](more-cards.md#the-manifest)) |
 | 33 | the release after v0.3.0 | a frame style's own font for the card's name: `title`'s `font` and `font_size` ([Card layout](#card-layout-repositioning-or-hiding-the-big-card-display)) |
 | 34 | the release after v0.3.0 | monster effects `battle_immunity` and `piercing`, and a face-up effect's `conditions` ([monster effects](monster-effects.md)) |
+| 36 | the release after v0.3.0 | `text_capture(host, 2)`: text only, the keys that are not text stay the game's |
 
 The FM Editor writes `min_api` on save as the lowest one of these that has
 everything the mod uses, never lowering one written higher, and its Mod
