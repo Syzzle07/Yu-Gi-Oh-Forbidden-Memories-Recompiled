@@ -83,6 +83,7 @@ def check_archive(path):
         if icon_name:
             expected.add(f'{root}/Contents/Resources/{icon_name}')
         expected |= {f'{root}/Contents/Resources/languages/{name}' for name in LANGUAGES}
+        expected |= {f'{root}/Contents/Resources/editor/{path.name}' for path in (ROOT / 'editor').glob('*.lua')}
         expected |= {f'{root}/Contents/Resources/licenses/{name}' for name in LICENSES}
         mod_files = shipped_mod_files()
         mod_paths = {str(path) for path in mod_files}

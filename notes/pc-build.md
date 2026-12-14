@@ -1730,7 +1730,7 @@ move, Enter activates, Esc closes (with no menu open it is Exit game, asking fir
 | Audio | Master/music/SFX sliders, mute and focus-loss mute, Gaussian (console) or cubic (sharper) voice interpolation (`audio_interpolation`), Reverb (`audio_reverb`, see [Reverb](#reverb)), Campaign music in Free Duel (`campaign_duel_music`: a duel from the Free Duel grid plays the opponent's campaign song, [notes/bgm-frontend-commands.md](bgm-frontend-commands.md#the-campaigns-duel-song-by-opponent)) |
 | Video | Window scale and Menu size submenus, window mode, scaling/aspect/filter/VSync choices |
 | View | Fusion helper (`fusion_helper`, [notes/fusion-helper.md](fusion-helper.md)), Card passwords, Library: show every card, Free Duel progress (see [View > Free Duel progress](#view--free-duel-progress)); Duel rank submenu: Off, Rank, Rank and score (`rank_meter` 0/1/2, see [Duel rank](#duel-rank)); Opponent's name for COM; Japanese buttons |
-| Game | Game speed, Frame rate and Cheats submenus (see [Cheats](#cheats)), Card drops, Deck slots, card browsing, Skip the intro movie (`skip_intro`, as a mod's: the title at once, and no intro when it is left alone), Restart game |
+| Game | Editor... ([in-game editor](in-game-editor.md)), Game speed, Frame rate and Cheats submenus (see [Cheats](#cheats)), Card drops, Deck slots, card browsing, Skip the intro movie (`skip_intro`, as a mod's: the title at once, and no intro when it is left alone), Restart game |
 | Mods | opens the mods window, which lists every mod found in `mods/` beside the executable, in the player's mods folder if they chose one, and in the user directory (`notes/modding.md`) |
 | Debug | HUD levels, pause/step, frame and VRAM dumps |
 | Trace | Live frames, disc, SPU, input and state log-channel switches |
@@ -6907,7 +6907,8 @@ modules as the desktop's second windows (`mods_window.c`,
 `panel.c` (`panel.h`) is the second host, platform-independent and
 display-free; `sdl.c` uses it where `Platform_OpenMods`/`OpenControls` would
 open a window and `panel_overlay()` says so (always on Android;
-`MEMORIES_PANELS=overlay` tries it on a desktop). The desktop's windows are
+`MEMORIES_PANELS=overlay` tries it on a desktop). The in-game editor
+([in-game editor](in-game-editor.md)) is a panel everywhere. The desktop's windows are
 untouched: with a mouse every path is the old one, pixel for pixel.
 
 - **What shows.** The panel covers the window, opaque, drawn into the

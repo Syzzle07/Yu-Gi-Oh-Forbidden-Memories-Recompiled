@@ -2384,12 +2384,12 @@ static void remove_tree(const char *path)
 }
 
 /* The files the desktop games have beside them (the shipped mods, the
- * language packs), listed in build/files.txt and packed under build/files/
+ * language packs, the in-game editor), listed in build/files.txt and packed under build/files/
  * (package_android.py): the folders of an earlier build go first, so a mod
  * the new build no longer ships does not linger. 1 when every one was. */
 static int unpack_files(const char *directory)
 {
-    static const char *const folders[] = {"mods", "languages"};
+    static const char *const folders[] = {"mods", "languages", "editor"};
     char path[1100], asset[1100], *list, *line, *next, *slash;
     size_t size = 0, i;
     int ok = 1, count = 0;
@@ -2414,7 +2414,7 @@ static int unpack_files(const char *directory)
         else ok = 0;
     }
     SDL_free(list);
-    fprintf(stderr, "memories-pc: %d shipped files (mods, languages) unpacked\n", count);
+    fprintf(stderr, "memories-pc: %d shipped files (mods, languages, editor) unpacked\n", count);
     return ok;
 }
 

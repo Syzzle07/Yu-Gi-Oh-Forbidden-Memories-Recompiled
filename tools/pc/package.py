@@ -454,7 +454,7 @@ def stage(system, label, exports=None, guest_ir=None):
         shutil.copy2(os.path.join(build_dir, name), folder)
     if system.startswith("windows"):
         strip(os.path.join(folder, executable))
-    for name in ("mods", "sdk", "languages"):
+    for name in ("mods", "sdk", "languages", "editor"):
         shutil.copytree(os.path.join(build_dir, name), os.path.join(folder, name))
     problem = sdk_model_stamp(os.path.join(folder, "sdk"))
     if problem:

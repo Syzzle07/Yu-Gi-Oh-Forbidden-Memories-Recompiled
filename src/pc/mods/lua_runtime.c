@@ -285,7 +285,8 @@ int MemoriesLua_Load(MemoriesLua *lua, const char *file, long budget)
         disable(lua, "", "this script is compiled bytecode: ship its source");
         return 0;
     }
-    snprintf(chunk, sizeof(chunk), "@mods/%s/%s", host->mod_id ? host->mod_id : "?", file);
+    if (host->mod_id) snprintf(chunk, sizeof(chunk), "@mods/%s/%s", host->mod_id, file);
+    else snprintf(chunk, sizeof(chunk), "@%s", file);
     if (luaL_loadbufferx(lua->state, text, size, chunk, "t") != LUA_OK) {
         const char *message = lua_tostring(lua->state, -1);
         snprintf(why, sizeof(why), "%s", message ? message : "cannot be loaded");
@@ -313,4 +314,53 @@ int MemoriesLua_Call(MemoriesLua *lua, const char *name, long budget)
     lua->in_overlay = 0;
     if (!ran) disable(lua, name, why);
     return ran;
+}
+
+/* --- calls with arguments ---------------------------------------------- */
+
+typedef struct Request {
+    MemoriesLuaPush push;
+    void *context;
+    int answer;
+} Request;
+
+/* function(request, callback): the callback with what `push` gives it. */
+static int call_request(lua_State *L)
+{
+    Request *request = lua_touserdata(L, 1);
+    int arguments = request->push ? request->push(L, request->context) : 0;
+    lua_call(L, arguments, 1);
+    request->answer = lua_isinteger(L, -1) ? (int)lua_tointeger(L, -1) : lua_toboolean(L, -1);
+    return 0;
+}
+
+int MemoriesLua_CallWith(MemoriesLua *lua, const char *name, MemoriesLuaPush push, void *context, long budget,
+                         int *answer)
+{
+    Request request = {push, context, 0};
+    char why[512];
+    if (lua->disabled) return 0;
+    lua_pushcfunction(lua->state, call_request); /* neither this nor the userdata allocates */
+    lua_pushlightuserdata(lua->state, &request);
+    if (!push_callback(lua->state, name)) {
+        lua_pop(lua->state, 2);
+        return 1;
+    }
+    if (!protect(lua, 2, 0, budget, why, sizeof(why))) {
+        disable(lua, name, why);
+        return 0;
+    }
+    if (answer) *answer = request.answer;
+    return 1;
+}
+
+int MemoriesLua_Extend(MemoriesLua *lua, int (*install)(lua_State *L), void *context)
+{
+    char why[512];
+    if (lua->disabled) return 0;
+    lua_pushcfunction(lua->state, install);
+    lua_pushlightuserdata(lua->state, context);
+    if (protect(lua, 1, 0, MEMORIES_LUA_LOAD_BUDGET, why, sizeof(why))) return 1;
+    disable(lua, "", why);
+    return 0;
 }

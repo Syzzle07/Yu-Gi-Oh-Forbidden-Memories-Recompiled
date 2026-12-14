@@ -968,6 +968,19 @@ def copy_languages(build, release=False):
         print(f"{out_root}: " + ", ".join(os.path.splitext(os.path.basename(path))[0] for path in packs))
 
 
+def copy_editor(build, release=False):
+    """editor/*.lua, the in-game editor's scripts (src/pc/platform/editor_window.h),
+    into <build>/editor beside the game. A release takes only those git tracks."""
+    out_root = f"{build}/editor"
+    scripts = sorted(glob.glob("editor/*.lua"))
+    if release:
+        tracked = set(subprocess.check_output(["git", "ls-files", "-z", "editor"], text=True).split("\0"))
+        scripts = [path for path in scripts if path.replace(os.sep, "/") in tracked]
+    shutil.rmtree(out_root, ignore_errors=True)
+    for path in scripts:
+        copy_if_changed(path, os.path.join(out_root, os.path.basename(path)))
+
+
 def copy_if_changed(source, destination):
     """Copy when the destination is missing or its bytes differ. Not by
     date: a build folder in tmp is shared by every worktree (a junction),
@@ -988,7 +1001,9 @@ def write_sdk(build, target="i386"):
             continue   # the Android build's own stand-ins for system headers, not the game's
         if relative == os.path.join("pc", "audio", "fifo.h"):
             continue   # the host's audio FIFO (threads, nanosleep): it needs a system libc, which a mod's has not
-        if relative.startswith((os.path.join("pc", "third_party", "lua"), os.path.join("pc", "mods", "lua_"))):
+        if relative.startswith((os.path.join("pc", "third_party", "lua"), os.path.join("pc", "mods", "lua_"),
+                                os.path.join("pc", "platform", "editor_"),
+                                os.path.join("pc", "mods", "json_write"), os.path.join("pc", "mods", "mod_project"))):
             continue   # the game's Lua, for script mods
         if relative.startswith(os.path.join("pc", "mods", "sdk")):
             relative = os.path.join("libc", os.path.relpath(header, "src/pc/mods/sdk"))
@@ -1113,7 +1128,7 @@ def package_android_build(build, game, build_id):
               f"build/symbols/{build_id}.txt": f"{build}/symbols/{build_id}.txt"}
     if os.path.exists(f"{build}/symbols/{build_id}.vars.txt"):   # the control channel's names (not the translated game)
         assets[f"build/symbols/{build_id}.vars.txt"] = f"{build}/symbols/{build_id}.vars.txt"
-    assets.update(package_android.program_files(build, ("mods", "languages")))
+    assets.update(package_android.program_files(build, ("mods", "languages", "editor")))
     if ANDROID_ABI in ANDROID_PACKAGED:
         package_android.package(build, ANDROID_ABI, f"{build}/libmain.so", game, assets)
     else:
@@ -1138,6 +1153,7 @@ def build_android_translated(options):
     link_android_loader(options.build, output, translated=True)
     build_mods(options.build, options.release, target="aarch64-translated")
     copy_languages(options.build, options.release)
+    copy_editor(options.build, options.release)
     build_id = write_build_identity(options.build, output, lambda kind, address: kind in "TtDdBbRr")
     # The table the app ships is version 2: offsets into libgame.so (linked
     # at 0) with content hashes and unit-qualified statics, which crash
@@ -1800,6 +1816,7 @@ def main():
     build_mods(options.build, options.release, target="x86_64-windows" if X64 else "aarch64" if A64 else
                "x86_64-linux" if LINUX_X64 else "i386")
     copy_languages(options.build, options.release)
+    copy_editor(options.build, options.release)
     in_game = lambda address: any(start <= address < start + 0x00400000 for start in fixed.values())
     build_id = write_build_identity(options.build, output, lambda kind, address: kind in "Tt" or
                                     (kind in "DdBb" and in_game(address)),

@@ -804,6 +804,29 @@ if(BUILD_TESTING)
         target_compile_options(memories_lua_runtime_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME pc_lua_runtime COMMAND memories_lua_runtime_test)
+    # The in-game editor (notes/in-game-editor.md): its plain Lua parts, and how it writes a mod's mod.json.
+    add_executable(memories_lua_script_test tests/pc/lua_script_test.c ${MEMORIES_LUA_LIBRARY})
+    target_include_directories(memories_lua_script_test PRIVATE src)
+    target_link_libraries(memories_lua_script_test PRIVATE m)
+    add_test(NAME pc_editor_widgets COMMAND memories_lua_script_test tests/pc/editor_widgets_test.lua
+        editor/widgets.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME pc_editor_project COMMAND memories_lua_script_test tests/pc/editor_project_test.lua
+        editor/project.lua editor/names.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME pc_editor_screens COMMAND memories_lua_script_test tests/pc/editor_screens_test.lua editor/
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_executable(memories_json_write_test tests/pc/json_write_test.c src/pc/mods/json_write.c src/pc/mods/json.c)
+    add_executable(memories_mod_project_test tests/pc/mod_project_test.c src/pc/mods/mod_project.c
+        src/pc/mods/json_write.c src/pc/mods/json.c)
+    foreach(test json_write mod_project)
+        target_include_directories(memories_${test}_test PRIVATE src)
+        if(WIN32)
+            target_link_libraries(memories_${test}_test PRIVATE memories_pc_fs)
+        endif()
+        if(NOT MSVC)
+            target_compile_options(memories_${test}_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        add_test(NAME pc_${test} COMMAND memories_${test}_test)
+    endforeach()
     # A script mod in the mod system (mods.c), over the mods test's fixtures.
     add_executable(memories_lua_mods_test tests/pc/lua_mods_test.c ${MOD_TEST_SOURCES})
     target_include_directories(memories_lua_mods_test PRIVATE src)

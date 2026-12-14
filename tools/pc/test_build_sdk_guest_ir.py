@@ -262,7 +262,7 @@ class Packing(unittest.TestCase):
         tar archive keeps, and the Linux tar marks it executable."""
         source = self.program("built", b"\x7fELF")
         build = os.path.join(self.folder, "build")
-        for name in ("mods", "sdk", "languages", "symbols"):
+        for name in ("mods", "sdk", "languages", "editor", "symbols"):
             os.makedirs(os.path.join(build, name))
         for name in ("memories-pc", "buildid", "commit"):
             with open(os.path.join(build, name), "w") as handle:
