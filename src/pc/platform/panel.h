@@ -2,8 +2,9 @@
 #define MEMORIES_PC_PANEL_H
 /* The Mods and Controls windows drawn inside the game's window, for a
  * platform that cannot open a second window (Android; MEMORIES_PANELS=overlay
- * shows them so on a desktop, for testing). One module draws and handles
- * each (mods_window.c, controls_window.c), as in its own window; this is the
+ * shows them so on a desktop, for testing), and the in-game editor, a panel
+ * everywhere. One module draws and handles each (mods_window.c,
+ * controls_window.c, as in its own window, and editor_window.c); this is the
  * other host. The panel covers the whole window, opaque, its contents kept
  * inside the safe area (clear of a phone's cutouts) and the rest filled. It
  * has the pointer, the keys and typed text while it shows.
@@ -23,7 +24,7 @@
  * it); main thread only. */
 #include "menu.h"
 
-enum { PANEL_NONE, PANEL_MODS, PANEL_CONTROLS };
+enum { PANEL_NONE, PANEL_MODS, PANEL_CONTROLS, PANEL_EDITOR };
 
 /* Shows that panel (one at a time: another one shown closes first) with the
  * module's state fresh, as opening its window does. 1 when it shows. The

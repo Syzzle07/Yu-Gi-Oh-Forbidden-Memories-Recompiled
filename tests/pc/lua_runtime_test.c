@@ -6,6 +6,7 @@
 #include "pc/compat/fs.h"
 #include "pc/mods/lua_runtime.h"
 #include "pc/platform/paths.h"
+#include "pc/third_party/lua/lua.h"
 #include "scratch.h"
 #include <assert.h>
 #include <stdio.h>
@@ -650,6 +651,216 @@ static void libraries(void)
     MemoriesLua_Free(lua);
 }
 
+/* --- calls with arguments (MemoriesLua_CallWith) ---------------------- */
+
+/* What the script saw, as push left it. */
+static char seen[256];
+
+/* Two integers and a table, in that order; their types as they sit on the
+ * stack (1 and 2 are the request and the callback: the arguments start at 3). */
+static int push_three(lua_State *L, void *context)
+{
+    (void)context;
+    lua_pushinteger(L, 40);
+    lua_pushinteger(L, 2);
+    lua_createtable(L, 0, 1);
+    lua_pushinteger(L, 2);
+    lua_setfield(L, -2, "two");
+    snprintf(seen, sizeof(seen), "%s %s %s", lua_typename(L, lua_type(L, 3)),
+             lua_typename(L, lua_type(L, 4)), lua_typename(L, lua_type(L, 5)));
+    return 3;
+}
+
+/* A push that fills the memory: tables until the limit refuses one. */
+static int push_tables(lua_State *L, void *context)
+{
+    int kept = 0;
+    (void)context;
+    lua_newtable(L); /* the pile holds every table, so none is collected */
+    for (;;) {
+        lua_createtable(L, 8, 8);
+        lua_rawseti(L, -2, ++kept);
+    }
+    return 0; /* never reached: the limit raises */
+}
+
+static int twice(lua_State *L)
+{
+    lua_pushinteger(L, lua_tointeger(L, 1) * 2);
+    return 1;
+}
+
+/* An install function: yfm.extra.twice(n) for the script. */
+static int install_extra(lua_State *L)
+{
+    lua_getglobal(L, "yfm");
+    lua_newtable(L);
+    lua_pushcfunction(L, twice);
+    lua_setfield(L, -2, "twice");
+    lua_setfield(L, -2, "extra");
+    lua_pop(L, 1);
+    return 0;
+}
+
+/* An install function that raises. */
+static int install_raises(lua_State *L)
+{
+    lua_pushliteral(L, "install failed");
+    return lua_error(L);
+}
+
+static void call_with(void)
+{
+    MemoriesLua *lua;
+    int answer;
+    clear();
+    script("main.lua",
+           "function add(a, b, t) assert(t.two == 2) return a + b + t.two end\n"
+           "function yes() return true end\n"
+           "function no() return false end\n"
+           "function nothing() end\n"
+           "function nilly() return nil end\n"
+           "function word() return 'text' end\n");
+    lua = start(0);
+    assert(run(lua));
+    answer = -1;
+    seen[0] = '\0';
+    assert(MemoriesLua_CallWith(lua, "add", push_three, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer));
+    assert(answer == 44);
+    assert(!strcmp(seen, "number number table"));
+    answer = -1;
+    assert(MemoriesLua_CallWith(lua, "yes", NULL, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer) && answer == 1);
+    answer = -1;
+    assert(MemoriesLua_CallWith(lua, "no", NULL, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer) && answer == 0);
+    answer = -1;
+    assert(MemoriesLua_CallWith(lua, "nilly", NULL, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer) && answer == 0);
+    answer = -1;
+    assert(MemoriesLua_CallWith(lua, "nothing", NULL, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer) && answer == 0);
+    answer = -1;
+    assert(MemoriesLua_CallWith(lua, "word", NULL, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer) && answer == 1);
+    /* No such function: nothing ran, and the answer is the caller's. */
+    answer = 7;
+    assert(MemoriesLua_CallWith(lua, "absent", NULL, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer));
+    assert(answer == 7);
+    assert(MemoriesLua_CallWith(lua, "absent", push_three, NULL, MEMORIES_LUA_CALLBACK_BUDGET, NULL));
+    assert(!disabled(lua));
+    MemoriesLua_Free(lua);
+}
+
+/* The stack is level after a call that ran, and after one with no function. */
+static void call_with_stack(void)
+{
+    MemoriesLua *lua;
+    lua_State *L;
+    int before, answer;
+    clear();
+    script("main.lua", "function add(a, b, t) return a + b + t.two end\n");
+    lua = start(0);
+    assert(run(lua));
+    L = MemoriesLua_State(lua);
+    assert(L != NULL);
+    before = lua_gettop(L);
+    assert(MemoriesLua_CallWith(lua, "add", push_three, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer));
+    assert(lua_gettop(L) == before);
+    assert(MemoriesLua_CallWith(lua, "absent", push_three, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer));
+    assert(lua_gettop(L) == before);
+    assert(MemoriesLua_Call(lua, "absent", MEMORIES_LUA_CALLBACK_BUDGET));
+    assert(lua_gettop(L) == before);
+    MemoriesLua_Free(lua);
+}
+
+/* An error in a callback given to CallWith: the state is disabled with the
+ * callback's name and the message, and the next call does nothing. */
+static void call_with_error(void)
+{
+    MemoriesLua *lua;
+    int answer = 5;
+    clear();
+    script("main.lua", "function boom(a) error('kaboom ' .. a) end\n");
+    lua = start(0);
+    assert(run(lua));
+    assert(!MemoriesLua_CallWith(lua, "boom", push_three, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer));
+    assert(disabled(lua));
+    assert(contains(why(lua), "boom"));
+    assert(contains(why(lua), "kaboom"));
+    assert(!MemoriesLua_CallWith(lua, "boom", push_three, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer));
+    assert(answer == 5);
+    MemoriesLua_Free(lua);
+}
+
+/* An endless loop in the callback: its budget stops it. */
+static void call_with_endless(void)
+{
+    MemoriesLua *lua;
+    clear();
+    script("main.lua", "function spin() while true do end end\n");
+    lua = start(0);
+    assert(run(lua));
+    assert(!MemoriesLua_CallWith(lua, "spin", NULL, NULL, 50000, NULL));
+    assert(disabled(lua) && contains(why(lua), "50000 instructions"));
+    MemoriesLua_Free(lua);
+}
+
+/* push running out of memory: the call fails, the state is disabled, no crash. */
+static void call_with_no_memory(void)
+{
+    MemoriesLua *lua;
+    int answer = 0;
+    clear();
+    script("main.lua", "function take(...) return 1 end\n");
+    lua = start(128u << 10);
+    assert(run(lua));
+    assert(!MemoriesLua_CallWith(lua, "take", push_tables, NULL, MEMORIES_LUA_CALLBACK_BUDGET, &answer));
+    assert(disabled(lua) && contains(why(lua), "memory"));
+    MemoriesLua_Free(lua);
+}
+
+/* --- extending a state (MemoriesLua_Extend) --------------------------- */
+
+static void extend(void)
+{
+    MemoriesLua *lua;
+    MemoriesLuaHost host = fake_host();
+    clear();
+    script("main.lua", "assert(yfm.extra.twice(21) == 42)\nfunction frame() return yfm.extra.twice(2) end\n");
+    lua = start(0);
+    assert(MemoriesLua_Extend(lua, install_extra, NULL));
+    assert(run(lua));
+    assert(MemoriesLua_Call(lua, "frame", MEMORIES_LUA_CALLBACK_BUDGET));
+    MemoriesLua_Free(lua);
+    /* A state made without Extend has no yfm.extra. */
+    clear();
+    script("main.lua", "assert(yfm.extra == nil)\n");
+    lua = start(0);
+    assert(run(lua));
+    MemoriesLua_Free(lua);
+    /* An install function that raises: 0, and the state is disabled. */
+    clear();
+    script("main.lua", "frame = 1\n");
+    lua = MemoriesLua_New(&host, 0);
+    assert(lua != NULL);
+    assert(!MemoriesLua_Extend(lua, install_raises, NULL));
+    assert(disabled(lua) && contains(why(lua), "install failed"));
+    assert(!run(lua));
+    MemoriesLua_Free(lua);
+}
+
+/* A host without a mod_id: the chunk is "main.lua", not "mods/...". */
+static void no_mod_id(void)
+{
+    MemoriesLuaHost host = fake_host();
+    MemoriesLua *lua;
+    host.mod_id = NULL;
+    clear();
+    script("main.lua", "\n\nerror('here')\n");
+    lua = start_with(&host, 0);
+    assert(!run(lua));
+    assert(disabled(lua));
+    assert(contains(why(lua), "main.lua:3"));
+    assert(!contains(why(lua), "mods/"));
+    MemoriesLua_Free(lua);
+}
+
 int main(void)
 {
     assert(scratch_dir(mod_directory, sizeof(mod_directory), "memories-lua"));
@@ -669,6 +880,13 @@ int main(void)
     log_long_string();
     libraries();
     script_outside();
+    call_with();
+    call_with_stack();
+    call_with_error();
+    call_with_endless();
+    call_with_no_memory();
+    extend();
+    no_mod_id();
     puts("lua runtime: sandbox, budgets, files, random");
     return 0;
 }

@@ -676,6 +676,11 @@ static void draw_controls(void)
 }
 /* The x11 backend has no touch pad (touch_pad.h): nothing to edit. */
 void Platform_EditTouchLayout(void) {}
+void Platform_OpenEditor(void) /* no panels in this backend */
+{
+    static const char *const ok[] = {"OK"};
+    Menu_ShowNotice("Editor", "The editor needs the SDL build of the game.", ok, 1, 0, NULL);
+}
 void Platform_OpenControls(void)
 {
     if(!display)return;

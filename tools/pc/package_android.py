@@ -538,5 +538,5 @@ if __name__ == "__main__":
     variables = os.path.join(build, "symbols", f"{build_id}.vars.txt")
     if os.path.exists(variables):   # the control channel's names; the translated game has none
         assets[f"build/symbols/{build_id}.vars.txt"] = variables
-    assets.update(program_files(build, ("mods", "languages")))
+    assets.update(program_files(build, ("mods", "languages", "editor")))
     package(build, sys.argv[2], os.path.join(build, "libmain.so"), os.path.join(build, "libgame.so"), assets)

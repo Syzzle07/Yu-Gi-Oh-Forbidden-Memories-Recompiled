@@ -102,6 +102,9 @@ you install the Forbidden Memories HD texture pack, it starts enabled when
 the game finds it. Your saved choices take priority: a mod you turn off
 stays off on later launches and after updates.
 
+To change cards yourself, Game > Editor... makes a mod from inside the game:
+name it, change a card, then Play it.
+
 To install someone else's mod, put its folder in the "mods" folder of your
 user folder. A mod that contains code runs as part of the game, so only
 install mods from people you trust. Mod authors: see sdk/notes/modding.md,

@@ -15,6 +15,8 @@ import zipfile
 
 from pe_layout import link_layout_problems, pe_layout_gaps
 
+ROOT = Path(__file__).resolve().parents[2]
+
 # build_mod.py's targets: each has its export list in every SDK.
 TARGETS = ("i386", "x86_64-windows", "x86_64-linux", "aarch64-translated")
 
@@ -329,6 +331,9 @@ def check(path, guest_ir_wanted=True):
         assert shipped["sdk/exports.txt"] == shipped["sdk/exports.i386.txt"], "exports.txt is not the i386 list"
     languages = {f"languages/{name}.txt" for name in ("en-eu", "fr", "de", "it", "es")}
     assert {name for name in contents if name.startswith("languages/")} == languages, "languages/ needs the five packs"
+    editor = {f"editor/{path.name}" for path in (ROOT / "editor").glob("*.lua")}
+    assert editor and {name for name in contents if name.startswith("editor/")} == editor, \
+        "editor/ needs the in-game editor's scripts"
     assert {name for name in contents if name.startswith("game/")} == {"game/README.txt"}
     assert not any(name.startswith(("saves/", "reports/", "tmp/", "mods/assets-hd/")) or
                    name in {"disc-path.txt", "settings.ini", "controls.ini"} or

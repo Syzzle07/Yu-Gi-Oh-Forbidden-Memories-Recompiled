@@ -625,6 +625,7 @@ static int mods_read_clipboard(char *out, size_t capacity)
     return ok;
 }
 static int mods_write_clipboard(const char *text) { return SDL_SetClipboardText(text); }
+void HERE(Platform_OpenEditor)(void) { open_panel(PANEL_EDITOR); }
 void HERE(Platform_OpenMods)(void)
 {
     sigset_t previous;
@@ -822,7 +823,7 @@ static void open_panel(int kind)
     wheel_notches = 0;
     wheel_frames = 0;
     menu_dirty = 1;
-    LOG(LOG_WINDOW, "panel %s shown in the window, game paused (was %d%%)", kind == PANEL_MODS ? "Mods" : "Controls",
+    LOG(LOG_WINDOW, "panel %s shown in the window, game paused (was %d%%)", kind == PANEL_MODS ? "Mods" : kind == PANEL_EDITOR ? "Editor" : "Controls",
         panel_clock_rate);
 }
 /* After every event the panel took: the on-screen keyboard follows the
@@ -851,6 +852,7 @@ static void panel_after(int tapped)
 }
 
 static void pump(void);
+static void run_event_script(unsigned frame);
 
 #ifdef SDL_PLATFORM_ANDROID
 /* A replay that reached the Mods import (ModsWindow_SetReplayHandOver): copied into replays/received/ as one opened
@@ -2987,6 +2989,7 @@ static void pump(void)
     open_with();
 #endif
     if (Panel_Shown()) {
+        run_event_script(current_frame);
         if (Panel_Tick()) menu_dirty = 1;
 #ifdef SDL_PLATFORM_ANDROID
         /* A replay the Mods import handed over (replay_hand_over): its question is the game's notice, over the
@@ -4103,11 +4106,14 @@ int Platform_PadConnected(int port) { return port == 0 || Gamepad_Connected(port
 /* MEMORIES_SDL_SCRIPT="200:click:20:13,260:move:60:69,420:key:escape": events
  * pushed into SDL's queue at presented frames, for testing the menu without
  * a pointer (external synthetic X input does not reach SDL correctly).
+ * "+300:" in place of a frame is 300 ms after the event before it, which a
+ * panel needs: the game is paused under it and its frames stand still.
  * "key" presses and releases at once; "keydown" and "keyup" hold a key
  * between two frames, so the game sees it ("600:keydown:s,606:keyup:s").
  * "tap:x:y", "fdown:x:y" and "fup:x:y" do the same with a finger, for the
  * touch controls. "300:shot" saves the composed window (menu included)
  * like Shift+F12.
+ * "300:text:abc" types that text, for a field.
  * "500:rel:40:-5" moves the mouse by 40,-5 over the middle of the picture,
  * as a mod that steers with it sees motion (mod API 23), and "mdown",
  * "mup" (":left", ":right", ":middle") hold and let go of a button. */
@@ -4117,6 +4123,7 @@ static void run_event_script(unsigned frame)
 {
     static const char *script;
     static int loaded;
+    static Uint64 last;
     if (!loaded) {
         loaded = 1;
         script = getenv("MEMORIES_SDL_SCRIPT");
@@ -4127,9 +4134,10 @@ static void run_event_script(unsigned frame)
         SDL_Event event;
         int x = 0, y = 0;
         size_t n;
-        if (*end != ':' || at > frame) {
+        if (*end != ':' || (*script == '+' ? SDL_GetTicks() - last < at : at > frame)) {
             return;
         }
+        last = SDL_GetTicks();
         script = end + 1;
         n = strcspn(script, ":,");
         snprintf(kind, sizeof(kind), "%.*s", (int)(n < 7 ? n : 7), script);
@@ -4171,6 +4179,7 @@ static void run_event_script(unsigned frame)
                           : KEY_IS("kp_plus") ? SDLK_KP_PLUS
                           : KEY_IS("kp_minus") ? SDLK_KP_MINUS
                           : KEY_IS("space") ? SDLK_SPACE
+                          : KEY_IS("backspace") ? SDLK_BACKSPACE
                           : KEY_IS("lshift") ? SDLK_LSHIFT
                           : KEY_IS("s") ? SDLK_S /* Circle */
                           : KEY_IS("x") ? SDLK_X /* Cross */
@@ -4219,6 +4228,17 @@ static void run_event_script(unsigned frame)
             event.button.windowID = SDL_GetWindowID(window);
             SDL_PushEvent(&event);
             script = name + n;
+        } else if (strcmp(kind, "text") == 0) { /* "text:abc", as typed: kept while SDL's queue points at it */
+            static char typed[16][32];
+            static unsigned next;
+            char *text = typed[next++ % 16];
+            n = strcspn(script + 1, ",");
+            snprintf(text, sizeof(typed[0]), "%.*s", (int)n, script + 1);
+            event.type = SDL_EVENT_TEXT_INPUT;
+            event.text.text = text;
+            event.text.windowID = SDL_GetWindowID(window);
+            SDL_PushEvent(&event);
+            script += 1 + n;
         } else if (strcmp(kind, "rel") == 0) {
             x = (int)strtol(script + 1, &end, 10);
             y = (int)strtol(end + 1, &end, 10);
@@ -4373,6 +4393,7 @@ static void open_folder_on_host(void *call)
 }
 static void copy_text_on_host(void *call) { ((HostCall *)call)->result = Platform_CopyText_here(((HostCall *)call)->text); }
 static void open_mods_on_host(void *call) { (void)call; Platform_OpenMods_here(); }
+static void open_editor_on_host(void *call) { (void)call; Platform_OpenEditor_here(); }
 static void open_controls_on_host(void *call) { (void)call; Platform_OpenControls_here(); }
 static void present_on_host(void *call)
 {
@@ -4429,6 +4450,7 @@ int Platform_CopyText(const char *text)
     return call.result;
 }
 void Platform_OpenMods(void) { Memories_OnHostStack(open_mods_on_host, NULL); }
+void Platform_OpenEditor(void) { Memories_OnHostStack(open_editor_on_host, NULL); }
 void Platform_OpenControls(void) { Memories_OnHostStack(open_controls_on_host, NULL); }
 
 void Platform_Present(const uint16_t *vram, int stride, int x, int y, int w, int h, int rgb24)

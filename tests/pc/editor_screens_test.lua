@@ -1,0 +1,315 @@
+-- Drives the in-game editor's screens as a player does, without the game.
+-- The folder of the editor's Lua files comes as `...`:
+--     luatest tests/pc/editor_screens_test.lua editor/
+local folder = ...
+local press
+
+local texts = {}        -- what the last draw wrote: {x = , middle = , text = }
+local closed = false
+local saved = {}        -- every yfm.project.save call: {folder = , name = , cards = }
+local played = {}       -- every yfm.project.play call's folder
+local save_fails = false
+local mods = {}         -- what yfm.project.list gives
+local manifests = {}    -- what yfm.project.read gives, by folder
+
+local ui = {unit = 1, touch = 0}
+function ui.text_width(text) return 8 * (utf8.len(text) or 0) end
+function ui.fill() end
+function ui.clip() end
+function ui.text(x, middle, text) texts[#texts + 1] = {x = x, middle = middle, text = text} end
+function ui.close() closed = true end
+function ui.include(name) return dofile(folder .. name) end
+
+local cards = {count = 30}
+function cards.disc(id)
+    return {id = id, name = id == 7 and "Kuriboh" or "Card " .. id, attack = 1000, defense = 500,
+            level = 4, type = 3, attribute = 1, star1 = 1, star2 = 2}
+end
+
+local project = {}
+function project.list() return mods end
+function project.id_used() return false end
+function project.read(name)
+    local manifest = manifests[name]
+    if manifest then return manifest end
+    return nil, "cannot read " .. name
+end
+function project.save(name, title, changed)
+    if save_fails then return nil, "disk full" end
+    saved[#saved + 1] = {folder = name, name = title, cards = changed}
+    return true
+end
+function project.play(name)
+    played[#played + 1] = name
+    return nil, "no restart"
+end
+
+yfm = {ui = ui, cards = cards, project = project}
+
+-- A fresh editor, drawn once; `options` may give the mods and their manifests.
+local function start(options)
+    texts, closed, saved, played, save_fails = {}, false, {}, {}, false
+    mods, manifests = {}, {}
+    if options then
+        mods = options.mods or {}
+        manifests = options.manifests or {}
+    end
+    dofile(folder .. "main.lua")
+    draw(960, 720)
+    -- A mod already there is opened by pressing its row.
+    if options and options.open then press(options.open) end
+end
+
+local function show()
+    texts = {}
+    draw(960, 720)
+end
+
+local function has(text)
+    for _, t in ipairs(texts) do
+        if t.text == text then return t end
+    end
+end
+
+function press(text)
+    local t = has(text)
+    assert(t, "no text to press: " .. tostring(text))
+    event({type = "down", x = t.x, y = t.middle, button = 1})
+    event({type = "up", x = t.x, y = t.middle, button = 1})
+    show()
+end
+
+local function type(text)
+    event({type = "text", text = text})
+    show()
+end
+
+local function key(name)
+    event({type = "key", key = name})
+    show()
+end
+
+local checks = {}
+local function check(name, f) checks[#checks + 1] = {name = name, f = f} end
+
+-- The text drawn right after `label`: a label's value on the card, or a list's rows after Cancel.
+local function after(label)
+    for i, t in ipairs(texts) do
+        if t.text == label then return texts[i + 1] and texts[i + 1].text end
+    end
+end
+
+-- A new mod named `title`, its cards open.
+local function create_mod(title)
+    press("A new mod's name")
+    type(title)
+    press("Create")
+end
+
+check("1. a new mod opens its cards, nothing is written and Save is off", function()
+    start()
+    create_mod("My Mod 2!")
+    assert(has("My Mod 2!"), "the bar shows the mod's name")
+    assert(has("Search a name or number"), "the cards screen")
+    assert(#saved == 0, "nothing is written yet")
+    press("Save")
+    assert(#saved == 0, "Save is off until something changes")
+end)
+
+check("3. a change is saved by card, and only what changed since", function()
+    start()
+    create_mod("My Mod 2!")
+    press("Search a name or number")
+    type("kuri")
+    assert(has("007  Kuriboh"), "the list has Kuriboh")
+    assert(not has("001  Card 1"), "and only Kuriboh")
+    press("007  Kuriboh")
+    press("1000") -- ATK
+    type("2055")
+    press("Save")
+    assert(#saved == 1, "saved once")
+    assert(saved[1].folder == "my-mod-2" and saved[1].name == "My Mod 2!")
+    assert(saved[1].cards[7] and saved[1].cards[7].attack == 2050, "ATK in tens")
+    assert(next(saved[1].cards, next(saved[1].cards)) == nil, "only card 7")
+    press("kuri")
+    key("end")
+    for _ = 1, 4 do key("backspace") end
+    press("001  Card 1")
+    press("1000")
+    type("1500")
+    press("Save")
+    assert(#saved == 2)
+    assert(saved[2].cards[1] and saved[2].cards[1].attack == 1500)
+    assert(next(saved[2].cards, next(saved[2].cards)) == nil, "only card 1, the other is saved")
+    assert(saved[2].name == nil, "no name once it exists")
+end)
+
+check("2. a name with no letters, and a folder already used", function()
+    start()
+    press("A new mod's name")
+    type("!!!")
+    press("Create")
+    assert(has("Give the new mod a name with letters or digits."), "the bar says why")
+    assert(has("!!!") and not has("Search a name or number"), "and it stays on the mods screen")
+    start({mods = {{name = "Other", folder = "my-mod-2"}}})
+    create_mod("My Mod 2!")
+    assert(has("There is a mod in the folder my-mod-2 already: open it below, or use another name."),
+           "the bar says the folder is used")
+    assert(has("My Mod 2!") and not has("Search a name or number"), "and it stays")
+end)
+
+-- The rows of the list open after `cancel`: the choice list under Cancel.
+local function choices_after(cancel)
+    local out, seen = {}, false
+    for _, t in ipairs(texts) do
+        if seen then out[#out + 1] = t.text
+        elseif t.text == cancel then seen = true end
+    end
+    return out
+end
+
+check("4. a choice is written by its name, and Escape leaves it as it was", function()
+    start()
+    create_mod("My Mod 2!")
+    press("001  Card 1")
+    local current = after("Type")
+    assert(current, "the type's name")
+    press(current)
+    assert(has("Cancel"), "the choices are open")
+    local other
+    for _, text in ipairs(choices_after("Cancel")) do
+        if text ~= current then other = text break end
+    end
+    assert(other, "another type")
+    press(other)
+    assert(after("Type") == other, "the type is " .. other)
+    press(other)
+    key("escape")
+    assert(not has("Cancel"), "Escape closes the choices")
+    assert(after("Type") == other, "without a change")
+end)
+
+-- A mod with one card's ATK changed, ready to leave.
+local function changed_mod()
+    start()
+    create_mod("My Mod 2!")
+    press("001  Card 1")
+    press("1000")
+    type("1500")
+end
+
+check("5. leaving with changes asks, and each answer does its part", function()
+    changed_mod()
+    press("Back")
+    assert(has("This mod has changes that are not saved."), "the bar asks")
+    press("Keep editing")
+    assert(has("Search a name or number"), "still here")
+    press("Back")
+    press("Discard")
+    assert(has("Create") and not has("Search a name or number"), "back at the mods")
+    assert(#saved == 0, "nothing written")
+    changed_mod()
+    press("Back")
+    press("Save")
+    assert(#saved == 1 and has("Create"), "saved and gone")
+    changed_mod()
+    save_fails = true
+    press("Back")
+    press("Save")
+    assert(has("Search a name or number") and has("disk full"), "stayed, and says why")
+end)
+
+check("6. Escape gives back the old name, then leaves, then closes", function()
+    start()
+    create_mod("My Mod 2!")
+    press("001  Card 1")
+    local name = after("Name")
+    press(name)
+    key("end")
+    for _ = 1, #name do key("backspace") end
+    assert(not has(name), "the name is emptied")
+    key("escape")
+    assert(has(name), "the old name again")
+    key("escape")
+    assert(has("Create") and not has("Search a name or number"), "left the mod")
+    key("escape")
+    assert(closed, "the editor is closed")
+end)
+
+check("6b. the keys to another card leave what was typed on the one it was typed for", function()
+    start()
+    create_mod("My Mod 2!")
+    press("001  Card 1")
+    press("1000")
+    type("2500")
+    key("down")
+    assert(after("Name") == "Card 2" and has("1000"), "card 2, as the disc has it")
+    type("9")
+    key("enter")
+    press("Save")
+    assert(saved[1].cards[1].attack == 2500 and not saved[1].cards[2], "card 1 alone changed")
+end)
+
+check("6c. a question holds what is behind it", function()
+    changed_mod()
+    press("Back")
+    press("003  Card 3")
+    key("down")
+    assert(after("Name") == "Card 1", "still card 1")
+    key("escape")
+    press("003  Card 3")
+    assert(after("Name") == "Card 3", "answering again")
+end)
+
+check("7. playing asks, saves first, then plays and says why it could not", function()
+    changed_mod()
+    press("Play it")
+    assert(has("The game restarts with this mod on. What you did not save in it is lost."), "the bar asks")
+    press("Restart")
+    assert(#saved == 1 and saved[1].folder == "my-mod-2", "saved first")
+    assert(played[1] == "my-mod-2", "played that folder")
+    assert(has("no restart"), "and the reason")
+end)
+
+check("8. an existing mod shows its changed card, and As on the disc resets it", function()
+    start({mods = {{name = "Old", folder = "old"}}, manifests = {old = {name = "Old", cards = {{replace = 2, attack = 3000}}}}})
+    press("Old")
+    assert(has("Search a name or number"), "the cards are open")
+    assert(after("002  Card 2") == "changed" and after("001  Card 1") ~= "changed", "card 2 is changed")
+    press("002  Card 2")
+    assert(has("3000"), "with the mod's ATK")
+    press("As on the disc")
+    press("Save")
+    assert(#saved == 1 and saved[1].cards[2], "card 2 written")
+    assert(next(saved[1].cards[2]) == nil, "with no fields")
+end)
+
+check("8b. values no card can have are left alone and do not stop the editor", function()
+    start({mods = {{name = "Odd", folder = "odd"}}, manifests = {odd = {name = "Odd", cards = {
+        {replace = 2, type = {}, attribute = false, stars = {{}, 5000000000}, description = false, level = 3,
+         name = "\255"}, "text", {replace = {}}}}}})
+    press("Odd")
+    press("002  Card 2")
+    press("1000")
+    type("1200")
+    press("Save")
+    local fields = saved[1].cards[2]
+    assert(fields.attack == 1200 and fields.level == 3 and not fields.type and not fields.stars and not fields.name)
+end)
+
+check("9. request_close is true with nothing unsaved and false otherwise", function()
+    start()
+    assert(request_close() == true, "nothing open")
+    create_mod("My Mod 2!")
+    assert(request_close() == true, "nothing changed")
+    press("001  Card 1")
+    press("1000")
+    type("1500")
+    assert(request_close() == false, "a change")
+end)
+
+for _, c in ipairs(checks) do
+    local ok, why = pcall(c.f)
+    if not ok then error(c.name .. ": " .. tostring(why), 0) end
+end
+print("editor screens: ok")

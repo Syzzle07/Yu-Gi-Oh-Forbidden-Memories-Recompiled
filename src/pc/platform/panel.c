@@ -1,7 +1,8 @@
-/* The Mods and Controls panels inside the game's window: see panel.h. */
+/* The Mods, Controls and editor panels inside the game's window: see panel.h. */
 #include "panel.h"
 #include "controls_runtime.h"
 #include "controls_window.h"
+#include "editor_window.h"
 #include "mods_window.h"
 #include "pc/debug/log.h"
 #include <stdio.h>
@@ -11,6 +12,7 @@
 /* What fills the window around the safe area: each module's background. */
 #define MODS_BACKGROUND 0xff181b20u
 #define CONTROLS_BACKGROUND 0xff1e1f22u
+#define EDITOR_BACKGROUND 0xff181b20u
 
 static int shown;
 static int window_w, window_h, area_x, area_y, area_w, area_h;
@@ -32,6 +34,8 @@ static void resize_module(void)
 {
     if (shown == PANEL_MODS && area_w > 0 && area_h > 0)
         ModsWindow_Resize(area_w, area_h);
+    if (shown == PANEL_EDITOR && area_w > 0 && area_h > 0)
+        EditorWindow_Resize(area_w, area_h);
 }
 
 void Panel_Layout(int ww, int wh, int x, int y, int w, int h)
@@ -55,6 +59,8 @@ void Panel_Close(void)
 {
     if (shown != PANEL_NONE)
         ControlsRuntime_Block(0); /* the game's bindings and hotkeys again */
+    if (shown == PANEL_EDITOR)
+        EditorWindow_Close();
     shown = PANEL_NONE;
     memset(&press, 0, sizeof(press));
 }
@@ -69,12 +75,13 @@ void Panel_RequestClose(void)
         ControlsWindow_Tick();
         if (ControlsWindow_ShouldClose())
             Panel_Close();
-    }
+    } else if (shown == PANEL_EDITOR && EditorWindow_RequestClose())
+        Panel_Close();
 }
 
 int Panel_Open(int kind)
 {
-    if (kind != PANEL_MODS && kind != PANEL_CONTROLS)
+    if (kind != PANEL_MODS && kind != PANEL_CONTROLS && kind != PANEL_EDITOR)
         return 0;
     if (shown == kind)
         return 1;
@@ -86,6 +93,9 @@ int Panel_Open(int kind)
     ControlsRuntime_Block(1);
     if (kind == PANEL_MODS) {
         ModsWindow_Init();
+        resize_module();
+    } else if (kind == PANEL_EDITOR) {
+        EditorWindow_Init();
         resize_module();
     } else
         ControlsWindow_Init();
@@ -122,7 +132,7 @@ static void log_widgets(void)
     char line[2048];
     size_t used = 0;
     int count = shown == PANEL_MODS ? (int)(sizeof(mods) / sizeof(mods[0])) : (int)(sizeof(controls) / sizeof(controls[0]));
-    if (!Log_Wanted(LOG_WINDOW))
+    if (!Log_Wanted(LOG_WINDOW) || shown == PANEL_EDITOR)
         return;
     line[0] = 0;
     for (int i = 0; i < count && used + 64 < sizeof(line); i++) {
@@ -145,7 +155,8 @@ static void log_widgets(void)
 
 void Panel_Draw(MenuCanvas *window)
 {
-    uint32_t background = shown == PANEL_MODS ? MODS_BACKGROUND : CONTROLS_BACKGROUND;
+    uint32_t background = shown == PANEL_MODS ? MODS_BACKGROUND
+                          : shown == PANEL_EDITOR ? EDITOR_BACKGROUND : CONTROLS_BACKGROUND;
     MenuCanvas area;
     int w = window->width, h = window->height;
     if (!shown)
@@ -170,6 +181,8 @@ void Panel_Draw(MenuCanvas *window)
     area.height = area_h;
     if (shown == PANEL_MODS)
         ModsWindow_Draw(&area);
+    else if (shown == PANEL_EDITOR)
+        EditorWindow_Draw(&area);
     else
         ControlsWindow_Draw(&area);
     log_widgets();
@@ -183,6 +196,9 @@ static void deliver(const MenuEvent *event)
     local.y -= area_y;
     if (shown == PANEL_MODS) {
         if (ModsWindow_Event(&local))
+            Panel_Close();
+    } else if (shown == PANEL_EDITOR) {
+        if (EditorWindow_Event(&local))
             Panel_Close();
     } else if (shown == PANEL_CONTROLS) {
         ControlsWindow_Event(&local);
@@ -205,6 +221,8 @@ static void deliver_at(MenuEventType type, int x, int y)
 
 static int grabs(int x, int y)
 {
+    if (shown == PANEL_EDITOR)
+        return EditorWindow_Grabs(x - area_x, y - area_y);
     return shown == PANEL_MODS && ModsWindow_Grabs(x - area_x, y - area_y);
 }
 
@@ -212,6 +230,8 @@ static void drag(int dy)
 {
     if (shown == PANEL_MODS)
         ModsWindow_Drag(press.x0 - area_x, press.y0 - area_y, dy);
+    else if (shown == PANEL_EDITOR)
+        EditorWindow_Drag(press.x0 - area_x, press.y0 - area_y, dy);
     else if (shown == PANEL_CONTROLS)
         ControlsWindow_Drag(press.x0 - area_x, press.y0 - area_y, dy);
 }
@@ -225,6 +245,8 @@ int Panel_Pointer(const MenuEvent *event, int finger)
         tapped = !finger || (press.down && !press.moved && !press.grabbed);
     if (!finger) { /* a mouse: as in the window */
         deliver(event);
+        if (shown == PANEL_EDITOR)
+            return EditorWindow_Redraws();
         return shown != PANEL_MODS || event->type != MENU_EVENT_MOTION || ModsWindow_Redraws(event);
     }
     switch (event->type) {
@@ -284,6 +306,11 @@ int Panel_Key(const MenuEvent *event, int control_key, int repeat, int modifiers
             Panel_Close();
         return 1;
     }
+    if (shown == PANEL_EDITOR) {
+        if (EditorWindow_Event(event))
+            Panel_Close();
+        return 1;
+    }
     if (event->type != MENU_EVENT_KEY_DOWN && event->type != MENU_EVENT_KEY_UP)
         return 0;
     if (repeat)
@@ -317,5 +344,8 @@ int Panel_Tick(void)
     return 1;
 }
 
-int Panel_TextFocus(void) { return shown == PANEL_MODS && ModsWindow_TextFocus(); }
+int Panel_TextFocus(void)
+{
+    return (shown == PANEL_MODS && ModsWindow_TextFocus()) || (shown == PANEL_EDITOR && EditorWindow_TextFocus());
+}
 int Panel_Tapped(void) { return tapped; }

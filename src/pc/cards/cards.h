@@ -228,6 +228,11 @@ const unsigned char *Cards_NameText(int id);
 const unsigned char *Cards_NameCodes(int id);
 /* The same in UTF-8. 0 for no such card. */
 int Cards_NameUtf8(int id, char *out, size_t size);
+/* What the disc itself says of one of its cards, whatever the mods of this run change: for the in-game editor, whose
+ * mod holds only what differs. 0 for a card the disc does not have. */
+typedef struct CardDiscFacts { int attack, defense, level, type, attribute, star1, star2; } CardDiscFacts;
+int Cards_DiscFacts(int id, CardDiscFacts *out);
+int Cards_DiscNameUtf8(int id, char *out, size_t size);
 
 /* A card's own text (glyph codes, 0xFE between lines, 0xFF at the end), or
  * NULL when it has its base's. */

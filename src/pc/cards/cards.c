@@ -2587,12 +2587,10 @@ const unsigned char *Cards_NameCodes(int id)
     return name;
 }
 
-int Cards_NameUtf8(int id, char *out, size_t size)
+/* The game's codes in UTF-8, up to their end mark or what fits. */
+static void codes_to_utf8(const unsigned char *name, char *out, size_t size)
 {
-    const unsigned char *name;
     size_t n = 0;
-    if (!Cards_Valid(id) || !size) return 0;
-    name = Cards_NameCodes(id);
     while (name && *name < 0xF6) {
         int code = *name++;
         uint32_t c;
@@ -2617,6 +2615,37 @@ int Cards_NameUtf8(int id, char *out, size_t size)
         }
     }
     out[n] = '\0';
+}
+
+int Cards_NameUtf8(int id, char *out, size_t size)
+{
+    if (!Cards_Valid(id) || !size) return 0;
+    codes_to_utf8(Cards_NameCodes(id), out, size);
+    return 1;
+}
+
+int Cards_DiscNameUtf8(int id, char *out, size_t size)
+{
+    const unsigned short *offsets = (const unsigned short *)(uintptr_t)RETAIL_NAME_OFFSETS;
+    if (id < CARD_ID_FIRST || id > CARD_COUNT || !size) return 0;
+    codes_to_utf8((const unsigned char *)(uintptr_t)(TEXT_BANK + offsets[id]), out, size);
+    return 1;
+}
+
+int Cards_DiscFacts(int id, CardDiscFacts *out)
+{
+    unsigned stats;
+    int level;
+    if (id < CARD_ID_FIRST || id > CARD_COUNT) return 0;
+    stats = ((const unsigned *)(uintptr_t)RETAIL_STATS)[id - 1];
+    level = ((const unsigned char *)(uintptr_t)RETAIL_LEVEL_ATTR)[id];
+    out->attack = (int)(stats & 0x1FF) * 10;
+    out->defense = (int)(stats >> 9 & 0x1FF) * 10;
+    out->star2 = (int)(stats >> 18 & 0xF);
+    out->star1 = (int)(stats >> 22 & 0xF);
+    out->type = (int)(stats >> 26 & 0x1F);
+    out->level = level & 0x0F;
+    out->attribute = level >> 4;
     return 1;
 }
 

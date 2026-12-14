@@ -114,7 +114,7 @@ enum {
     CHECK_HUD, CHECK_HUD_FULL, RADIO_STATE_SLOT, ACT_UNLOCK_FREE_DUELISTS, ACT_RESET_COLOR,
     ACT_CHECK_UPDATES, ACT_RELEASES, ACT_VERSION, ACT_SET_STARCHIPS, RADIO_LANGUAGE, ACT_SYSTEM_INFO, ACT_JUMP,
     ACT_RECORD_REPLAY, ACT_PLAY_REPLAY, ACT_STOP_REPLAY, ACT_RECORD_BOOT, ACT_REPLAY_REMOTE, ACT_MY_REPLAY,
-    ACT_EXPORT_SAVES, ACT_IMPORT_SAVES, ACT_EDIT_TOUCH,
+    ACT_EXPORT_SAVES, ACT_IMPORT_SAVES, ACT_EDIT_TOUCH, ACT_EDITOR,
     CHECK_TRACE = 300  /* value is a LogChannel */
 };
 
@@ -225,6 +225,7 @@ static Menu menus[MENU_COUNT] = {
      * rate is how many of those game frames reach the window. Tab holds 400%. */
     {"Game", {{"Controls...", 0, ITEM_ACTION, ACT_CONTROLS, -1},
               {"Mods", 0, ITEM_ACTION, ACT_MODS, -1},
+              {"Editor...", 0, ITEM_ACTION, ACT_EDITOR, -1},
               {"Game speed", 0, ITEM_SUBMENU, 0, -1, SUB_SPEED},
               {"Frame rate", 0, ITEM_SUBMENU, 0, -1, SUB_FPS},
               {"Card drops", 0, ITEM_SLIDER, 0, SET_CARD_DROPS, 1, ITEM_GROUP_BREAK},
@@ -2763,6 +2764,7 @@ static void activate(const Item *item, int *quit)
 #endif
     case ACT_REPLAY_REMOTE: ReplayRemote_Press(item->value, "File > Replay"); break;   /* as the pad's button: no host action */
     case ACT_MODS: Platform_OpenMods(); break;
+    case ACT_EDITOR: Platform_OpenEditor(); break;
     case ACT_CONTROLS: Platform_OpenControls(); break;
     /* The pad itself, over the game: the menu closes, the game pauses under
      * the edit, and Done or Cancel ends it (sdl.c). */

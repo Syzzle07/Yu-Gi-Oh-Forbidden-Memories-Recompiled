@@ -1,0 +1,388 @@
+/* yfm.cards and yfm.project (editor_data.h). */
+#include "editor_data.h"
+#include "paths.h"
+#include "platform.h"
+#include "pc/cards/cards.h"
+#include "pc/compat/fs.h"
+#include "pc/debug/recorder.h"
+#include "pc/mods/json.h"
+#include "pc/mods/json_write.h"
+#include "pc/mods/mod_project.h"
+#include "pc/mods/mods.h"
+#include "settings.h"
+#include "pc/third_party/lua/lauxlib.h"
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define FOLDER_MAX 64
+#define MODS_LISTED 1000
+#define PATH_SIZE 1200
+
+/* --- yfm.cards --------------------------------------------------------- */
+
+static void set_integer(lua_State *L, const char *name, int value)
+{
+    lua_pushinteger(L, value);
+    lua_setfield(L, -2, name);
+}
+
+static int cards_disc(lua_State *L)
+{
+    int id = (int)luaL_checkinteger(L, 1);
+    CardDiscFacts facts;
+    char name[256];
+    if (!Cards_DiscFacts(id, &facts) || !Cards_DiscNameUtf8(id, name, sizeof(name))) return 0;
+    lua_createtable(L, 0, 9);
+    set_integer(L, "id", id);
+    lua_pushstring(L, name);
+    lua_setfield(L, -2, "name");
+    set_integer(L, "attack", facts.attack);
+    set_integer(L, "defense", facts.defense);
+    set_integer(L, "level", facts.level);
+    set_integer(L, "type", facts.type);
+    set_integer(L, "attribute", facts.attribute);
+    set_integer(L, "star1", facts.star1);
+    set_integer(L, "star2", facts.star2);
+    return 1;
+}
+
+/* --- JSON and Lua ------------------------------------------------------ */
+
+/* A null is left out of an object, and false in a list, whose places must not move. */
+static void push_json(lua_State *L, const JsonValue *value)
+{
+    const JsonValue *child;
+    lua_Integer at = 0;
+    luaL_checkstack(L, 4, "mod.json is nested too deep");
+    switch (Json_TypeOf(value)) {
+    case JSON_STRING: lua_pushstring(L, Json_String(value, "")); return;
+    case JSON_NUMBER: lua_pushinteger(L, Json_Number(value, 0)); return;
+    case JSON_BOOL: lua_pushboolean(L, Json_Bool(value, 0)); return;
+    case JSON_NULL: lua_pushboolean(L, 0); return;
+    default: break;
+    }
+    lua_newtable(L);
+    for (child = Json_At(value, 0); child; child = Json_Next(child)) {
+        if (Json_TypeOf(value) == JSON_ARRAY) {
+            push_json(L, child);
+            lua_rawseti(L, -2, ++at);
+        } else if (Json_TypeOf(child) != JSON_NULL) {
+            push_json(L, child);
+            lua_setfield(L, -2, Json_Name(child));
+        }
+    }
+}
+
+static int push_document(lua_State *L)
+{
+    push_json(L, lua_touserdata(L, 1));
+    return 1;
+}
+
+/* A field's value as JSON: a number, a text, or a list of those (the stars). */
+static void add_value(lua_State *L, JsonText *out, int index, const char *field)
+{
+    index = lua_absindex(L, index);
+    if (lua_isinteger(L, index)) JsonText_Number(out, (long)lua_tointeger(L, index));
+    else if (lua_type(L, index) == LUA_TSTRING) JsonText_String(out, lua_tostring(L, index));
+    else if (lua_istable(L, index)) {
+        lua_Integer count = (lua_Integer)lua_rawlen(L, index);
+        JsonText_Add(out, "[");
+        for (lua_Integer i = 1; i <= count; i++) {
+            if (i > 1) JsonText_Add(out, ", ");
+            lua_rawgeti(L, index, i);
+            if (lua_istable(L, -1)) luaL_error(L, "a card's \"%s\" holds a list in a list", field);
+            add_value(L, out, -1, field);
+            lua_pop(L, 1);
+        }
+        JsonText_Add(out, "]");
+    } else luaL_error(L, "a card's \"%s\" is a number, a text or a list of them", field);
+}
+
+/* --- yfm.project -------------------------------------------------------- */
+
+static int folder_valid(const char *folder)
+{
+    size_t length = strlen(folder);
+    return length && length < FOLDER_MAX &&
+           strspn(folder, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") == length;
+}
+
+/* mods/<folder>/mod.json in the player's own folder: 1, or 0 with nil and why for the script. */
+static int manifest_path(lua_State *L, char *out, const char *folder)
+{
+    char relative[FOLDER_MAX + 32];
+    if (folder_valid(folder)) {
+        snprintf(relative, sizeof(relative), "mods/%s/mod.json", folder);
+        if (!Paths_User(out, PATH_SIZE, relative)) return 1;
+    }
+    lua_pushnil(L);
+    lua_pushstring(L, folder_valid(folder) ? "the mods folder cannot be used"
+                                           : "a mod's folder is letters, digits, - and _, at most 63");
+    return 0;
+}
+
+static int project_list(lua_State *L)
+{
+    typedef struct Found { char id[200], name[200], folder[FOLDER_MAX]; } Found;
+    char root[PATH_SIZE], path[PATH_SIZE], error[200];
+    struct dirent *entry;
+    int count = 0;
+    DIR *directory;
+    Found *found = lua_newuserdatauv(L, MODS_LISTED * sizeof(*found), 0); /* Lua may raise: nothing is C's then */
+    lua_newtable(L);
+    if (Paths_User(root, sizeof(root), "mods") || !(directory = opendir(root))) return 1;
+    while (count < MODS_LISTED && (entry = readdir(directory)) != NULL) {
+        JsonDocument *document;
+        const JsonValue *manifest;
+        Found *mod = &found[count];
+        if (!folder_valid(entry->d_name) ||
+            snprintf(path, sizeof(path), "%s/%s/mod.json", root, entry->d_name) >= (int)sizeof(path) ||
+            !(document = Json_ParseFile(path, error, sizeof(error))))
+            continue;
+        manifest = Json_Root(document);
+        if (Json_TypeOf(manifest) == JSON_OBJECT) {
+            snprintf(mod->id, sizeof(mod->id), "%s", Json_String(Json_Member(manifest, "id"), entry->d_name));
+            snprintf(mod->name, sizeof(mod->name), "%s", Json_String(Json_Member(manifest, "name"), mod->id));
+            snprintf(mod->folder, sizeof(mod->folder), "%s", entry->d_name);
+            count++;
+        }
+        Json_Free(document);
+    }
+    closedir(directory);
+    for (int i = 0; i < count; i++) {
+        lua_createtable(L, 0, 3);
+        lua_pushstring(L, found[i].id);
+        lua_setfield(L, -2, "id");
+        lua_pushstring(L, found[i].name);
+        lua_setfield(L, -2, "name");
+        lua_pushstring(L, found[i].folder);
+        lua_setfield(L, -2, "folder");
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
+static int project_id_used(lua_State *L)
+{
+    const char *id = luaL_checkstring(L, 1);
+    int used = 0;
+    for (int i = 0; i < Mods_Count() && !used; i++) used = !strcmp(Mods_Id(i), id);
+    lua_pushboolean(L, used);
+    return 1;
+}
+
+static int project_read(lua_State *L)
+{
+    const char *folder = luaL_checkstring(L, 1);
+    char path[PATH_SIZE], error[200];
+    JsonDocument *document;
+    int status;
+    if (!manifest_path(L, path, folder)) return 2;
+    document = Json_ParseFile(path, error, sizeof(error));
+    if (!document) {
+        lua_pushnil(L);
+        lua_pushstring(L, error);
+        return 2;
+    }
+    if (Json_TypeOf(Json_Root(document)) != JSON_OBJECT) {
+        Json_Free(document);
+        lua_pushnil(L);
+        lua_pushstring(L, "mod.json does not hold a mod: it is not an object");
+        return 2;
+    }
+    lua_pushcfunction(L, push_document);
+    lua_pushlightuserdata(L, (void *)(uintptr_t)Json_Root(document));
+    status = lua_pcall(L, 1, 1, 0);
+    Json_Free(document);
+    return status == LUA_OK ? 1 : lua_error(L);
+}
+
+static int card_named(const char *name)
+{
+    int id = Cards_Named(name);
+    return id >= 1 && id <= CARD_COUNT ? id : 0;
+}
+
+static char *read_whole(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    char *text = NULL;
+    long size;
+    if (!file) return NULL;
+    if (!fseek(file, 0, SEEK_END) && (size = ftell(file)) >= 0 && !fseek(file, 0, SEEK_SET) &&
+        (text = malloc((size_t)size + 1)) != NULL) {
+        if (fread(text, 1, (size_t)size, file) == (size_t)size) text[size] = '\0';
+        else {
+            free(text);
+            text = NULL;
+        }
+    }
+    fclose(file);
+    return text;
+}
+
+/* The whole text, or the file as it was (and why): written beside it and renamed over it. */
+static int write_whole(const char *path, const JsonText *text, char *why, size_t why_size)
+{
+    char temporary[PATH_SIZE + 8];
+    FILE *file;
+    int ok;
+    snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+    Paths_WriteBegin();
+    if (!(file = fopen(temporary, "wb"))) {
+        Paths_WriteReason(why, why_size, path);
+        return 0;
+    }
+    ok = fwrite(text->text, 1, text->length, file) == text->length;
+    ok = !fflush(file) && !fsync(fileno(file)) && ok; /* on the disk before it takes the old one's place */
+    ok = !fclose(file) && ok;
+    if (ok && !rename(temporary, path)) {
+        Paths_WriteDone(path);
+        return 1;
+    }
+    Paths_WriteReason(why, why_size, path);
+    remove(temporary);
+    return 0;
+}
+
+/* function(request, cards): each card's fields as one JSON text, into the request's list. Protected, so that what C
+ * holds is freed whatever a script hands over. */
+typedef struct SaveRequest {
+    ModProjectCard *cards;
+    JsonText *fields;
+    int count, room;
+} SaveRequest;
+
+static int collect_cards(lua_State *L)
+{
+    SaveRequest *request = lua_touserdata(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    for (lua_pushnil(L); lua_next(L, 2); lua_pop(L, 1)) {
+        JsonText *text = &request->fields[request->count];
+        int first = 1;
+        if (!lua_isinteger(L, -2) || !lua_istable(L, -1)) return luaL_error(L, "cards are tables by their number");
+        if (request->count == request->room) return luaL_error(L, "too many cards");
+        JsonText_Add(text, "{");
+        for (const char *const *field = ModProject_Fields; *field; field++) {
+            lua_getfield(L, -1, *field);
+            if (!lua_isnil(L, -1)) {
+                if (!first) JsonText_Add(text, ", ");
+                first = 0;
+                JsonText_String(text, *field);
+                JsonText_Add(text, ": ");
+                add_value(L, text, -1, *field);
+            }
+            lua_pop(L, 1);
+        }
+        JsonText_Add(text, "}");
+        request->cards[request->count].id = (int)lua_tointeger(L, -2);
+        request->cards[request->count].fields = text->text;
+        request->count++;
+        if (text->failed) return luaL_error(L, "not enough memory");
+    }
+    return 0;
+}
+
+static int project_save(lua_State *L)
+{
+    const char *folder = luaL_checkstring(L, 1), *name = luaL_optstring(L, 2, NULL);
+    char path[PATH_SIZE], directory[PATH_SIZE], why[256] = "not enough memory";
+    static ModProjectCard cards[CARD_COUNT];
+    static JsonText fields[CARD_COUNT + 1];
+    SaveRequest request = {cards, fields, 0, CARD_COUNT};
+    ModProject project = {folder, name, cards, 0, card_named};
+    JsonText out = {0};
+    FILE *there;
+    char *old = NULL;
+    int status, ok = 0;
+    if (!manifest_path(L, path, folder)) return 2;
+    lua_settop(L, 3);
+    lua_pushcfunction(L, collect_cards);
+    lua_pushlightuserdata(L, &request);
+    lua_pushvalue(L, 3);
+    status = lua_pcall(L, 2, 0, 0);
+    if (status == LUA_OK) {
+        project.count = request.count;
+        there = fopen(path, "rb");
+        if (there) fclose(there);
+        if (there && !(old = read_whole(path))) snprintf(why, sizeof(why), "mod.json cannot be read");
+        else if (ModProject_Merge(old, &project, &out, why, sizeof(why))) {
+            snprintf(directory, sizeof(directory), "%s", path);
+            *strrchr(directory, '/') = '\0';
+            if (Paths_MakeDirs(directory)) snprintf(why, sizeof(why), "the mod's folder cannot be made");
+            else ok = write_whole(path, &out, why, sizeof(why));
+        }
+    }
+    for (int i = 0; i <= request.count; i++) JsonText_Free(&fields[i]);
+    JsonText_Free(&out);
+    free(old);
+    if (status != LUA_OK) return lua_error(L);
+    if (ok) {
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    lua_pushnil(L);
+    lua_pushstring(L, why);
+    return 2;
+}
+
+/* Whether the mod can be on with those that are on now, as the Mods window asks; one made since the start is not known
+ * yet, and the next start judges it. */
+static int can_turn_on(const char *id, char *why, size_t why_size)
+{
+    static int wanted[MODS_MAX];
+    int known = 0;
+    for (int i = 0; i < Mods_Count(); i++) {
+        const int this_one = !strcmp(Mods_Id(i), id);
+        wanted[i] = this_one || Mods_Enabled(i);
+        known |= this_one;
+    }
+    return !known || Mods_Validate(wanted, why, why_size);
+}
+
+static int project_play(lua_State *L)
+{
+    const char *folder = luaL_checkstring(L, 1);
+    char id[200];
+    char path[PATH_SIZE], key[220], why[300] = "the game could not restart: close it and open it again to play the mod";
+    JsonDocument *document;
+    if (!manifest_path(L, path, folder)) return 2;
+    if (Mods_ReplayHeld()) snprintf(why, sizeof(why), "%s", Mods_ReplayLockMessage());
+    else if ((document = Json_ParseFile(path, why, sizeof(why))) != NULL) {
+        snprintf(id, sizeof(id), "%s", Json_String(Json_Member(Json_Root(document), "id"), folder));
+        Json_Free(document);
+        snprintf(key, sizeof(key), "mod.%s", id);
+        if (can_turn_on(id, why, sizeof(why))) {
+            Recorder_HostAction("Turning a mod on or off");
+            Settings_SetNamed(key, 1);
+            if (!Settings_Save()) snprintf(why, sizeof(why), "the settings could not be saved");
+            else {
+                snprintf(why, sizeof(why), "the game could not restart: close it and open it again to play the mod");
+                Platform_RestartGame();
+            }
+        }
+    }
+    lua_pushnil(L);
+    lua_pushstring(L, why);
+    return 2;
+}
+
+int EditorData_Install(lua_State *L)
+{
+    static const luaL_Reg cards[] = {{"disc", cards_disc}, {NULL, NULL}};
+    static const luaL_Reg project[] = {
+        {"id_used", project_id_used}, {"list", project_list}, {"play", project_play}, {"read", project_read}, {"save", project_save}, {NULL, NULL}
+    };
+    lua_getglobal(L, "yfm");
+    luaL_newlib(L, cards);
+    lua_pushinteger(L, CARD_COUNT);
+    lua_setfield(L, -2, "count");
+    lua_setfield(L, -2, "cards");
+    luaL_newlib(L, project);
+    lua_setfield(L, -2, "project");
+    return 0;
+}

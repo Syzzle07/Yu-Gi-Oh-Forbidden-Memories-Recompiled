@@ -77,12 +77,23 @@ size_t MemoriesLua_Limit(const MemoriesLua *lua);
 /* Load mod-relative `file` as text and run it (its top level) with `budget`
  * instructions at most: 1 when it ran and is enabled, 0 when it failed (the
  * status says why, and it is disabled: every later call does nothing). The
- * chunk name is "@mods/<id>/<file>". */
+ * chunk name is "@mods/<id>/<file>", or "@<file>" for a host without a mod_id. */
 int MemoriesLua_Load(MemoriesLua *lua, const char *file, long budget);
 /* Run the script's function `name`, with `budget` instructions at most: 1
  * when it ran (or the script defined none), 0 when it failed. The overlay
  * callback is `overlay` (the drawing functions work only in it). */
 int MemoriesLua_Call(MemoriesLua *lua, const char *name, long budget);
+/* The same with arguments and an answer: `push` (NULL: no arguments) puts them on
+ * the stack and returns how many. *answer (may be NULL), when the script has
+ * the function, is the integer it returned, or 1 and 0 for true and anything
+ * else. The pushing is inside the protected call: it may run out of memory. */
+typedef int (*MemoriesLuaPush)(lua_State *L, void *context);
+int MemoriesLua_CallWith(MemoriesLua *lua, const char *name, MemoriesLuaPush push, void *context, long budget,
+                         int *answer);
+/* Run `install` with `context` as its light userdata argument, before the
+ * script is loaded (or later, to change them): how the program gives a script of its own (the in-game
+ * editor's, editor_window.c) functions a mod's never gets. 1 when it ran. */
+int MemoriesLua_Extend(MemoriesLua *lua, int (*install)(lua_State *L), void *context);
 /* Whether the script defines the function `name` (a callback it need not have). */
 int MemoriesLua_Defines(const MemoriesLua *lua, const char *name);
 /* Whether the overlay callback runs now. */
