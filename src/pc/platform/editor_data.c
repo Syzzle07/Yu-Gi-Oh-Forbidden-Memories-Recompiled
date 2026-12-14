@@ -4,6 +4,7 @@
 #include "platform.h"
 #include "pc/cards/cards.h"
 #include "pc/compat/fs.h"
+#include "pc/compat/posix.h" /* fsync, and a rename() that replaces, on Windows too */
 #include "pc/debug/recorder.h"
 #include "pc/mods/json.h"
 #include "pc/mods/json_write.h"
