@@ -100,6 +100,13 @@ the added ones too, and sees the cards this duel already dealt in
 the cards the player has three of, was a Game menu setting (`smart_drops`,
 ignored now) and is a separate mod of that kind, not shipped with the port.
 
+**Reward Pool Selector** (`mods/reward-pool-selector`, by Lycan326beta, off
+by default) is one that ships. Its `pool` setting, in the Mods window, picks
+which of the opponent's three pools every card comes from: by rank (0, the
+game's own rule and the default), S/A-POW (1), B/C/D (2) or S/A-TEC (3). It is
+read at each roll, so a change counts from the next duel won. The rank and its
+starchips stay the duel's own, and the rolls draw the same random numbers.
+
 ## Save states
 
 The dealt cards and the page on screen are game variables

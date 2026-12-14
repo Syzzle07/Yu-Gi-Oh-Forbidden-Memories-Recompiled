@@ -11,7 +11,7 @@ that is off or does not load any more ([Mod manager](mods-window.md)).
 
 | Directory | What is in it |
 |---|---|
-| `mods/` beside the executable | the mods the release ships (`3d-monsters`, `hand-camera`, `ai-hard-mode`, `yamyi-mods`, `drop-missing-cards`) |
+| `mods/` beside the executable | the mods the release ships (`3d-monsters`, `hand-camera`, `ai-hard-mode`, `yamyi-mods`, `drop-missing-cards`, `reward-pool-selector`) |
 | a mods folder the player chose (below) | mods the player keeps wherever they like |
 | `mods/` in the user directory | mods the player installed |
 
@@ -3271,6 +3271,7 @@ the reason beside any that failed to load.
 | `mods/ai-hard-mode` | optional stronger opponent decisions |
 | `mods/yamyi-mods` | return-to-title confirmation and Library drop odds, with independent switches |
 | `mods/drop-missing-cards` | off by default: gives the 82 cards no duelist drops a duelist to win them from, as the old static recomp's option did; a data-only `drops` table |
+| `mods/reward-pool-selector` | off by default: a won duel's cards come from the opponent's pool the player picks, whatever the rank ([card drops](card-drops.md#mods)) |
 
 The first two were part of the executable until they became mods; they are the worked
 examples of a code mod that reaches deep into the game. 3D Monsters' knobs

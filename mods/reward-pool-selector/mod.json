@@ -1,0 +1,21 @@
+{
+    "id": "reward-pool-selector",
+    "name": "Reward Pool Selector",
+    "version": "1.0",
+    "author": "Lycan326beta",
+    "description": "Choose which of the opponent's card pools a won duel gives its cards from, whatever your rank.",
+    "min_api": 4,
+    "game": "slus_01411",
+    "library": "reward-pool-selector",
+    "enabled": false,
+    "settings": [
+        {
+            "key": "pool",
+            "label": "Reward pool",
+            "type": "choice",
+            "default": 0,
+            "choices": ["By rank", "S/A-POW", "B/C/D", "S/A-TEC"],
+            "description": "By rank is the game's own rule: S and A give from S/A-POW or S/A-TEC, and B, C and D from B/C/D. The others always give from that pool. Your rank and the starchips it gives do not change."
+        }
+    ]
+}
