@@ -1060,6 +1060,12 @@ void AiScript_FindKiller(void) {
     s32 best;
     s32 margin;
     s32 attack;
+#ifdef MEMORIES_PC
+    /* A last-choice attack (AiAttackWorth's 1) is kept apart, and taken only
+       when no full one is found: the lowest attack of its kind, as ever. */
+    s32 last_slot = 0;
+    s32 last = CARD_STAT_MAX;
+#endif
 
     target_slot = gAiScript_aMemory[AiScript_ReadByte()];
     best = CARD_STAT_MAX;
@@ -1093,9 +1099,22 @@ void AiScript_FindKiller(void) {
         /* What each one's "combat" boosts do to the monster it battles
            (monster_effects_duel.h); their own are in the snapshot. */
         margin += MonsterEffects_AiBattleEdge(i, target_slot, mode != 0);
+        /* And what the rest of the effects make of it: an attack that gains
+           nothing (an immune defense monster) is no attack. */
+        margin = MonsterEffects_AiAttackWorth(i, target_slot, mode != 0, margin);
 #endif
         if (margin > 0) {
             attack = card->attack;
+#ifdef MEMORIES_PC
+            if (margin == 1) {
+                /* The last choice: kept until no full one is there. */
+                if (attack < last) {
+                    last = attack;
+                    last_slot = i;
+                }
+                continue;
+            }
+#endif
             if (attack < best) {
                 best = attack;
                 best_slot = i;
@@ -1103,6 +1122,9 @@ void AiScript_FindKiller(void) {
         }
     }
 
+#ifdef MEMORIES_PC
+    if (best_slot == 0) best_slot = last_slot;
+#endif
     gAiScript_aMemory[result] = best_slot;
 }
 
@@ -1881,6 +1903,14 @@ void AiScript_FindBestAttack(void) {
             margin = attacker->attack - cards[j].attack;
             margin += Duel_CalcGuardianStarMatchup(attacker->guardian_star, cards[j].guardian_star);
 #ifdef MEMORIES_PC
+            /* What each one's "combat" boosts do to the monster it battles
+               (monster_effects_duel.h); the target is in attack here. */
+            margin += MonsterEffects_AiBattleEdge(i, j, 0);
+            /* What the monster effects make of the attack (monster_effects_
+               duel.h): an attack whose damage it cannot keep (immunity in
+               attack, the last choice) or that would cost it the duel is no
+               attack. */
+            margin = MonsterEffects_AiAttackWorth(i, j, 0, margin);
             /* The margin is kept in a halfword: with a mod's "limits" (ATK up
                to 65535) and a guardian star it may pass it. */
             if (margin > 0xFFFF) margin = 0xFFFF;

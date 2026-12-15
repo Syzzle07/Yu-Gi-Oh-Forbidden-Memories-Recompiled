@@ -13130,7 +13130,21 @@ int Ai_FindFavorableFieldTarget(DuelCardRecord *source)
             count++;
             if (Duel_CompareBattleStrength(source->object,
                               entry->object) > 0)
+#ifdef MEMORIES_PC
+            {
+                /* An attack into it that the monster effects make worthless
+                   (an immune defense monster) is no attack (monster_effects_duel.h):
+                   the strength is the margin, cut by them. The slots are as
+                   the selection writes them below (own table_index % 5 + 1,
+                   the target's % 5 + 0x38). */
+                if (MonsterEffects_AiAttackWorth(source->table_index % 5 + 1, entry->table_index % 5 + 0x38,
+                                                 (entry->status.f.flags & DUEL_CARD_FLAG_DEFENSE_POSITION) != 0,
+                                                 Duel_CompareBattleStrength(source->object, entry->object)) > 0)
+                    return entry->object->kind_index.card_record_index;
+            }
+#else
                 return entry->object->kind_index.card_record_index;
+#endif
         }
         slot++;
     } while (slot < DUEL_FIELD_SIDE_ZONE_COUNT);
@@ -13147,6 +13161,9 @@ s32 Ai_FindFavorableFaceUpFieldTarget(DuelCardRecord *source)
     s32 i;
     s32 found = 0;
     DuelCardRecord *entry = 0;
+#ifdef MEMORIES_PC
+    DuelCardRecord *last = 0;   /* the best last-choice target, if any */
+#endif
 
     for (i = DUEL_FIELD_ROW_SIZE; i < DUEL_FIELD_SIDE_ZONE_COUNT; i++) {
         u8 row = gDuel_abFieldGridCardRecordIndices.flat[
@@ -13159,13 +13176,33 @@ s32 Ai_FindFavorableFaceUpFieldTarget(DuelCardRecord *source)
                 s32 result = Duel_CompareBattleStrength(
                     source->object,
                     entry->object);
-                if (result > 0) {
-                    return entry->object->kind_index.card_record_index;
+                if (result > 0)
+#ifdef MEMORIES_PC
+                {
+                    /* A last-choice target (AiAttackWorth's 1: it stays, or
+                       destroys both) is not taken while another is, so it
+                       only answers when no full one is found: the lowest
+                       attack of its kind, as FindKiller does
+                       (monster_effects_duel.h). The strength is the margin. */
+                    int worth = MonsterEffects_AiAttackWorth(source->table_index % 5 + 1,
+                                                             entry->table_index % 5 + 0x38, 0, result);
+                    if (worth > 1) {
+                        return entry->object->kind_index.card_record_index;
+                    }
+                    if (worth == 1 && (!last || entry->attack < last->attack)) {
+                        last = entry;
+                    }
                 }
+#else
+                    return entry->object->kind_index.card_record_index;
+#endif
             }
         }
     }
 
+#ifdef MEMORIES_PC
+    if (last) return last->object->kind_index.card_record_index;
+#endif
     if (found == 0) {
         return gDuel_abFieldGridCardRecordIndices.flat[
             gDuel_bActiveSide * DUEL_FIELD_SIDE_GRID_SLOT_COUNT + 7
@@ -13320,6 +13357,23 @@ s32 Ai_SelectFieldPlay(void)
                                 DUEL_CARD_STATUS_FLAGS(DUEL_CARD_FLAG_OCCUPIED | DUEL_CARD_FLAG_FACE_DOWN)) {
                                 pool[count++] = scan;
                             }
+#ifdef MEMORIES_PC
+                            /* This blind pick attacks an occupied monster without
+                               comparing strength: one the monster effects make
+                               worthless to attack (an immune defender, one that
+                               destroys both) is left out of the pool
+                               (monster_effects_duel.h). Face down ones are
+                               unknown and stay. */
+                            else if ((scan->status.word & DUEL_CARD_STATUS_FLAGS(DUEL_CARD_FLAG_OCCUPIED)) ==
+                                     DUEL_CARD_STATUS_FLAGS(DUEL_CARD_FLAG_OCCUPIED) &&
+                                     MonsterEffects_AiAttackWorth((s8)rec->table_index % 5 + 1,
+                                                                  (s8)scan->table_index % 5 + 0x38,
+                                                                  (scan->status.f.flags &
+                                                                   DUEL_CARD_FLAG_DEFENSE_POSITION) != 0,
+                                                                  DUEL_CARD_FLAG_OCCUPIED) <= 0) {
+                                continue;
+                            }
+#endif
                         }
                         if (count != 0) {
                             v = count - 1;
