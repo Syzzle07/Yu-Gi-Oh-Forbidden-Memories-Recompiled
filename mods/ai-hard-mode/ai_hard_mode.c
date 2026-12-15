@@ -57,6 +57,7 @@ static HmOptions options(void)
     o.trades = setting("equal_trades", 1, 0, 1);
     o.persistent_shield_attacks = setting("persistent_shield_attacks", 1, 0, 1);
     o.blind_defense = setting("blind_defense", 1, 0, 1);
+    o.effects = setting("effects", 1, 0, 1);
     return o;
 }
 static int actual_hand(int side)
@@ -140,8 +141,33 @@ static int terrain(int type, int field)
         gDuel_aTerrainBoost[type][field - 1] * CARD_STAT_SCALE : 0;
 }
 static int ritual(int id) { return Duel_CheckRitual(0, id); }
+/* A card's "monster_effects", as the planner weighs them: only what the plan
+ * can account for, and no more entries than it has room for. */
+static int effects_of(int id, HmEffect *out)
+{
+    const MonsterEffect *effects;
+    const MonsterEffectEx *effects_ex = NULL;
+    int n, e, count = 0;
+    if (!id || id < 0) return 0;
+    n = Cards_MonsterEffects(id, &effects);
+    if (!effects) return 0;
+    Cards_MonsterEffectsEx(id, &effects_ex);
+    for (e = 0; e < n && count < HM_FX_MAX; e++) {
+        HmEffect *h = &out[count++];
+        h->when = effects[e].when; h->action = effects[e].action; h->target = effects[e].target;
+        h->attack = effects[e].attack; h->defense = effects[e].defense;
+        /* A "for_each" amount depends on a count the board only partly has;
+           an amount past a short is kept at its ends, never wrapped. */
+        h->amount = effects[e].amount > 0x7fff ? 0x7fff :
+            effects[e].amount < -0x8000 ? -0x8000 : (short)effects[e].amount;
+        h->each = effects[e].each;
+        h->card = effects[e].card > 0x7fff ? 0x7fff : (short)effects[e].card;
+        h->conds = effects_ex ? effects_ex[e].cond_count : 0;
+    }
+    return count;
+}
 static int star_matchup(int attacker, int defender) { return Duel_CalcGuardianStarMatchup(attacker, defender); }
-static const HmRules rules = {card_info, Duel_CheckFusion, Duel_CheckEquip, terrain, ritual};
+static const HmRules rules = {card_info, Duel_CheckFusion, Duel_CheckEquip, terrain, ritual, effects_of};
 
 static HmCard snapshot(int index, int effective, int secret)
 {
@@ -204,6 +230,15 @@ static HmBoard board(const HmOptions *o)
         b.enemy[i] = snapshot(56 + i, o->effective, 1);
         b.back[i] = snapshot(6 + i, o->effective, 0);
         b.enemy_back[i] = snapshot(61 + i, o->effective, 1);
+    }
+    /* A face-down monster is not summoned yet: its effects do not fire
+     * until it is turned up. A hidden enemy (id -1) gets none either -- what
+     * the player's face-down card would do is the player's. */
+    if (o->effects && rules.effects) for (i = 0; i < 5; i++) {
+        if (b.own[i].id > 0 && !(b.own[i].flags & HM_DOWN))
+            b.own_fx_count[i] = (unsigned char)rules.effects(b.own[i].id, b.own_fx[i]);
+        if (b.enemy[i].id > 0 && !(b.enemy[i].flags & HM_DOWN))
+            b.enemy_fx_count[i] = (unsigned char)rules.effects(b.enemy[i].id, b.enemy_fx[i]);
     }
     /* Battle immunity and piercing (MonsterEffects_*), of each monster against all, and of each pair. */
     for (i = 0; i < 5; i++) {

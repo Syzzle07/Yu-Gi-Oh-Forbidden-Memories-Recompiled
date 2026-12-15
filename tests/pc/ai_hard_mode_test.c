@@ -26,10 +26,11 @@ static int terrain(int type, int field) { return type == 0 && field == 3 ? 500 :
 static int ritual(int id) { return id == 700; }
 /* A mod's table: star 11 beats Saturn (3) by 1000 and nothing else counts. */
 static int custom_matchup(int a, int d) { return a == 11 && d == 3 ? 1000 : a == 3 && d == 11 ? -1000 : 0; }
-static const HmRules rules = {card, fusion, equip, terrain, ritual};
+static int effects_of(int id, HmEffect *out);
+static const HmRules rules = {card, fusion, equip, terrain, ritual, effects_of};
 static HmOptions opts(void)
 {
-    HmOptions o = {1,1,1,1,1,1,1,4,6000,50,150,1,1,1};
+    HmOptions o = {1,1,1,1,1,1,1,4,6000,50,150,1,1,1,1};
     return o;
 }
 static HmBoard empty(void)
@@ -52,7 +53,318 @@ static HmCard magic(int id, int type)
 {
     HmCard c = {id,id,type,0,0,0,0,0,0,0}; return c;
 }
-
+/* No monster effect in this table: every board plans as it did before them. */
+static HmEffect given[40][HM_FX_MAX];
+static int given_count[40];
+static int effects_of(int id, HmEffect *out)
+{
+    int i, n = id >= 1 && id <= 40 ? given_count[id - 1] : 0;
+    for (i = 0; i < n; i++) out[i] = given[id - 1][i];
+    return n;
+}
+static void forget(void) { memset(given, 0, sizeof(given)); memset(given_count, 0, sizeof(given_count)); }
+static void give(int id, int when, int action, int target, int amount)
+{
+    HmEffect *e = &given[id - 1][given_count[id - 1]++];
+    memset(e, 0, sizeof(*e));
+    e->when = (unsigned char)when; e->action = (unsigned char)action;
+    e->target = (unsigned char)target; e->amount = (short)amount;
+}
+/* The board carries its monsters' effects (the adapter's board() does it). */
+static void effects_on(HmBoard *b)
+{
+    int i;
+    for (i = 0; i < 5; i++) {
+        if (b->own[i].id > 0) b->own_fx_count[i] = (unsigned char)effects_of(b->own[i].id, b->own_fx[i]);
+        if (b->enemy[i].id > 0) b->enemy_fx_count[i] = (unsigned char)effects_of(b->enemy[i].id, b->enemy_fx[i]);
+    }
+}
+/* The players' examples, by name. */
+static void does_not_attack_into_lethal_combat_damage(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    /* 900 LP, the only target hits for 1000 before the damage: no attack. */
+    b.lp = 900; b.own[0] = monster(1, 2000, 1000); b.enemy[0] = monster(20, 1500, 1000);
+    give(20, HM_WHEN_COMBAT, HM_DO_DAMAGE, HM_TARGET_OPPONENT, 1000);
+    effects_on(&b);
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.selection[10] != 56);
+    forget();
+}
+static void kill_the_drain_not_the_big_one(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    /* 500 LP, one attacker beats both: the weak one burns 500 a draw (in
+       defense, so killing it deals no damage), the strong one hits back. */
+    b.lp = 500; b.own[0] = monster(1, 3500, 2500);
+    b.enemy[0] = monster(20, 500, 500); b.enemy[0].flags = HM_DEFENSE;
+    b.enemy[1] = monster(21, 3000, 1000);
+    give(20, HM_WHEN_DRAW, HM_DO_DAMAGE, HM_TARGET_OPPONENT, 500);
+    effects_on(&b);
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.selection[10] == 56);
+    forget();
+}
+static void heal_100_vs_5000(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    /* Two hand monsters of equal stats, one heals 100 on summon, one 5000;
+       2000 LP facing 3000: the 5000 one. */
+    b.lp = 2000; b.enemy[0] = monster(20, 3000, 1000);
+    b.hand[0] = monster(1, 1000, 1000); b.hand[1] = monster(2, 1000, 1000); b.hand_count = 2;
+    give(1, HM_WHEN_SUMMON, HM_DO_HEAL, HM_TARGET_SELF, 100);
+    give(2, HM_WHEN_SUMMON, HM_DO_HEAL, HM_TARGET_SELF, 5000);
+    effects_on(&b);
+    d = Hm_PlanHand(&b, &o, &rules); assert(d.selection[0] == 12);
+    /* A 100 heal against a monster 300 ATK stronger: the stronger one. */
+    b = empty(); forget(); b.lp = 2000; b.enemy[0] = monster(20, 1300, 1000);
+    b.hand[0] = monster(1, 1000, 1000); b.hand[1] = monster(2, 1300, 1000); b.hand_count = 2;
+    give(1, HM_WHEN_SUMMON, HM_DO_HEAL, HM_TARGET_SELF, 100);
+    effects_on(&b);
+    d = Hm_PlanHand(&b, &o, &rules); assert(d.selection[0] == 12);
+    forget();
+}
+/* (1) A destroyed burn of 1000 is not a win at 2000 LP: the effect's worth
+   (4 a point, plus HM_WIN when lethal) is not life points. */
+static void lost_attack_needs_real_lethal(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    b.own[0] = monster(1, 500, 500); b.enemy[0] = monster(20, 1800, 1000);
+    b.enemy_lp = 2000;
+    give(1, HM_WHEN_DESTROYED, HM_DO_DAMAGE, HM_TARGET_OPPONENT, 1000);
+    effects_on(&b);
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.selection[10] != 56);
+    forget();
+}
+/* (2) The enemy's heal is priced by the enemy's life, not the AI's: the AI's
+   own life points do not change what the player's heal is worth. */
+static void enemy_heal_uses_enemy_life(void)
+{
+    HmBoard b = empty(); HmOptions o = opts();
+    int rich, poor;
+    forget();
+    b.lp = 7900; b.enemy_lp = 2000; b.enemy[0] = monster(20, 1000, 1000);
+    b.own[0] = monster(1, 1000, 1000); b.own[1] = monster(2, 1000, 1000);
+    give(20, HM_WHEN_DRAW, HM_DO_HEAL, HM_TARGET_SELF, 5000);
+    effects_on(&b);
+    rich = Hm_PlanField(&b, &o, &rules, 0).score;
+    b.lp = 2000;
+    poor = Hm_PlanField(&b, &o, &rules, 0).score;
+    assert(rich == poor);
+    forget();
+}
+/* (5) A "for_each" boost counts an unknown number: worth half the same
+   boost without it. */
+static void boost_follows_target(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    int whole, each;
+    forget();
+    b.own[0] = monster(3, 1700, 2100);
+    b.enemy[0] = monster(20, 2000, 1000);
+    give(3, HM_WHEN_DRAW, HM_DO_BOOST, HM_TARGET_OWN, 0); given[2][0].attack = 500;
+    effects_on(&b);
+    whole = Hm_PlanField(&b, &o, &rules, 0).score;
+    b.own_fx[0][0].each = 1;
+    each = Hm_PlanField(&b, &o, &rules, 0).score;
+    assert(whole >= 0 && each == whole / 2);
+    /* No attack to make, no spell in the back row, and a draw effect worth
+       something: the decision still ends the field (result 3), never a code
+       the game does not know (it would wait forever). */
+    b = empty();
+    b.own[0] = monster(3, 1000, 1000); b.own[0].flags = HM_USED;
+    give(3, HM_WHEN_DRAW, HM_DO_DAMAGE, HM_TARGET_OPPONENT, 500);
+    effects_on(&b);
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.result >= 0 && d.result <= 3);
+    forget();
+}
+/* (2) A player monster whose draw effect is a retail magic that runs the
+   attack search (Stop Defense) on a killable drain monster: fx_worth(MAGIC)
+   -> spell() -> attacks() -> fx_worth(DRAW) -> spell() ... must end. */
+static void magic_recursion_ends(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    b.own[0] = monster(1, 2500, 2000);
+    b.enemy[0] = monster(20, 500, 500); b.enemy[0].flags = HM_DEFENSE;
+    b.enemy[1] = monster(21, 1000, 1000);
+    give(20, HM_WHEN_DRAW, HM_DO_MAGIC, HM_TARGET_OPPONENT, 0);
+    given[19][0].card = 320; /* Stop Defense */
+    effects_on(&b);
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.result >= 0 && d.result <= 3);
+    forget();
+}
+/* (3) A boost reaches the monsters its target names, from its OWNER:
+   "opponent" on the AI's monster boosts the player's row, "opponent" on the
+   player's monster boosts the AI's. A boost big enough to decide the fight
+   shows which row was hit. */
+static void boost_target_selects_slots(void)
+{
+    HmBoard b = empty(); HmOptions o = opts();
+    int none, aimed_at_theirs, aimed_at_mine;
+    forget();
+    /* The AI's 2500 beats the player's 2000: an attack worth making. */
+    b.own[0] = monster(1, 2500, 1000); b.own[1] = monster(2, 1000, 1000);
+    b.enemy[0] = monster(20, 2000, 1000);
+    none = Hm_PlanField(&b, &o, &rules, 0).score;
+    assert(none > 0);
+    /* The AI's monster boosts its opponent, the player's 2000: 5000, and the
+       attack is gone. */
+    give(1, HM_WHEN_DRAW, HM_DO_BOOST, HM_TARGET_OPPONENT, 0); given[0][0].attack = 3000;
+    effects_on(&b);
+    aimed_at_theirs = Hm_PlanField(&b, &o, &rules, 0).score;
+    assert(aimed_at_theirs < none);
+    forget();
+    /* The AI's 1000 against the player's 2000: no attack as it stands. */
+    b = empty();
+    b.own[0] = monster(1, 1000, 1000);
+    b.enemy[0] = monster(20, 2000, 1000); b.enemy[1] = monster(21, 1000, 1000);
+    none = Hm_PlanField(&b, &o, &rules, 0).score;
+    assert(none == 0);
+    /* The player's monster boosts its opponent, the AI's 1000: now it wins. */
+    give(21, HM_WHEN_DRAW, HM_DO_BOOST, HM_TARGET_OPPONENT, 0); given[20][0].attack = 3000;
+    effects_on(&b);
+    aimed_at_mine = Hm_PlanField(&b, &o, &rules, 0).score;
+    assert(aimed_at_mine > none);
+    forget();
+}
+/* (6) A boost whose attack search reads a draw boost that reads the boost
+   again ends: the plan finishes (the depth guard). */
+static void boost_recursion_ends(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    b.own[0] = monster(3, 1700, 2100); b.own[0].flags = HM_DEFENSE;
+    b.enemy[0] = monster(20, 2000, 1000);
+    give(3, HM_WHEN_DRAW, HM_DO_BOOST, HM_TARGET_OWN, 0); given[2][0].attack = 500;
+    give(3, HM_WHEN_SUMMON, HM_DO_BOOST, HM_TARGET_OWN, 0); given[2][1].attack = 500;
+    effects_on(&b);
+    o.budget = 6000;
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.result || d.score);
+    forget();
+}
+/* (4) A "combat" damage with a "for_each" is made once per counted monster,
+   whose are the owner's: 300 x 3 of the player's own face-up row against the
+   AI's 600 LP is lethal, so no attack; a face-down monster is not counted. */
+static void combat_damage_counts_each(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    b.lp = 600; b.own[0] = monster(1, 2000, 1000);
+    b.enemy[0] = monster(20, 1500, 1000);
+    b.enemy[1] = monster(21, 1500, 1000); b.enemy[2] = monster(22, 1500, 1000);
+    /* The player's monster counts the player's row for_each: three there. */
+    give(20, HM_WHEN_COMBAT, HM_DO_DAMAGE, HM_TARGET_OPPONENT, 300);
+    given[19][0].each = HM_EACH_OWN;
+    effects_on(&b);
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.selection[10] != 56);
+    /* Two of them set face down leave one counted: 300 is not lethal, so
+       the 1500 becomes a target again. */
+    b.enemy[1].flags = b.enemy[2].flags = HM_DOWN | HM_DEFENSE;
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.selection[10] == 56);
+    forget();
+}
+/* (5) A "battle" destroy takes only the monster it battles, not the row. */
+static void battle_destroy_takes_one(void)
+{
+    HmBoard b = empty(); HmOptions o = opts();
+    int row, one;
+    forget();
+    b.own[0] = monster(3, 1000, 1000); b.enemy[0] = monster(20, 1500, 1000);
+    b.enemy[1] = monster(21, 1500, 1000); b.enemy[2] = monster(22, 1500, 1000);
+    b.hand[0] = monster(1, 1000, 1000); b.hand_count = 1;
+    give(1, HM_WHEN_SUMMON, HM_DO_DESTROY, HM_TARGET_OPPONENT, 0);
+    effects_on(&b);
+    row = Hm_PlanHand(&b, &o, &rules).score;
+    forget(); b.own_fx_count[0] = 0;
+    give(1, HM_WHEN_SUMMON, HM_DO_DESTROY, HM_TARGET_BATTLE, 0);
+    effects_on(&b);
+    one = Hm_PlanHand(&b, &o, &rules).score;
+    assert(one < row);
+    forget();
+}
+/* (7) A heal that makes the AI survive a lethal next turn is worth the
+   duel-saving bonus, though guarded() already counts that turn as a win. */
+static void heal_saves_the_duel(void)
+{
+    HmBoard b = empty(); HmOptions o = opts();
+    int small, saving;
+    forget();
+    /* 500 LP, a 1500 monster facing a 3000 one: the next turn ends it, and a
+       100 heal cannot stop that while a 5000 one can. */
+    b.lp = 500; b.own[0] = monster(1, 1500, 1500); b.enemy[0] = monster(20, 3000, 3000);
+    give(1, HM_WHEN_DRAW, HM_DO_HEAL, HM_TARGET_SELF, 100);
+    effects_on(&b);
+    small = Hm_PlanField(&b, &o, &rules, 0).score;
+    forget(); b.own_fx_count[0] = 0;
+    give(1, HM_WHEN_DRAW, HM_DO_HEAL, HM_TARGET_SELF, 5000);
+    effects_on(&b);
+    saving = Hm_PlanField(&b, &o, &rules, 0).score;
+    /* More than the 4900 more heal at 3 each: the saving bonus on top. */
+    assert(saving - small > 4900 * 3 + HM_WIN / 2 - 2000);
+    forget();
+}
+static void flip_is_the_only_chance(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    /* 1000 LP, two player monsters: a summon that destroys one monster, or
+       a set flip that deals 1000 (lethal). The flip is the better chance,
+       and the card chosen is what this checks (byte 8 is set for every hand
+       play, so it does not tell the two apart). */
+    b.lp = 8000; b.enemy_lp = 1000;
+    b.enemy[0] = monster(20, 1000, 1000); b.enemy[1] = monster(21, 1000, 1000);
+    b.hand[0] = monster(1, 800, 800); b.hand[1] = monster(2, 800, 800); b.hand_count = 2;
+    give(1, HM_WHEN_SUMMON, HM_DO_DESTROY, HM_TARGET_OPPONENT, 0);
+    give(2, HM_WHEN_FLIP, HM_DO_DAMAGE, HM_TARGET_OPPONENT, 1000);
+    effects_on(&b);
+    d = Hm_PlanHand(&b, &o, &rules);
+    assert(d.selection[0] == 12);
+    forget();
+}
+static void play_the_booster(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    /* One player monster of ATK 2000; two AI monsters in defense, 1700/2100.
+       In hand a plain 1500 monster, and a 1000 one that gives its side +500
+       on each draw: the booster. */
+    b.enemy[0] = monster(20, 2000, 1000);
+    b.own[0] = monster(3, 1700, 2100); b.own[0].flags = HM_DEFENSE;
+    b.own[1] = monster(4, 1700, 2100); b.own[1].flags = HM_DEFENSE;
+    b.hand[0] = monster(1, 1500, 1000); b.hand[1] = monster(2, 1000, 1000); b.hand_count = 2;
+    give(2, HM_WHEN_DRAW, HM_DO_BOOST, HM_TARGET_OWN, 0);
+    given[1][0].attack = 500;
+    effects_on(&b);
+    d = Hm_PlanHand(&b, &o, &rules);
+    assert(d.selection[0] == 12);
+    forget();
+}
+static void die_on_purpose(void)
+{
+    HmBoard b = empty(); HmOptions o = opts(); HmDecision d;
+    forget();
+    /* An own 500 ATK monster whose destruction deals 1000, the player at
+       1000 LP with a 1800 monster in attack: it attacks with it on purpose
+       (the 500 one loses, but its effect wins the duel). */
+    b.own[0] = monster(1, 500, 500); b.enemy[0] = monster(20, 1800, 1000);
+    b.enemy_lp = 1000;
+    give(1, HM_WHEN_DESTROYED, HM_DO_DAMAGE, HM_TARGET_OPPONENT, 1000);
+    effects_on(&b);
+    d = Hm_PlanField(&b, &o, &rules, 0);
+    assert(d.selection[9] == 1 && d.selection[10] == 56);
+    forget();
+}
 static void tactical_cases(void)
 {
     HmBoard b = empty(); HmOptions o = opts(); HmDecision d; int i;
@@ -275,7 +587,8 @@ static void spell_cases(void)
     d = Hm_PlanField(&b,&o,&rules,0); assert(d.selection[9] == 6 && d.selection[10] == 2);
     /* An equip goes before the attack it improves, even a direct one. */
     b = empty(); b.own[0] = monster(1,3000,2500); b.back[0] = magic(657,23);
-    d = Hm_PlanField(&b,&o,&rules,0); assert(d.selection[9] == 6 && d.selection[10] == 1);
+    d = Hm_PlanField(&b,&o,&rules,0);
+    assert(d.selection[9] == 6 && d.selection[10] == 1);
     /* Stop Defense goes before the attacks it opens up. */
     b = empty(); b.own[0] = monster(10,2000,1000); b.own[1] = monster(11,2000,1000);
     b.enemy[0] = monster(12,1500,2500); b.enemy[0].flags = HM_DEFENSE; b.enemy[1] = monster(13,1000,500);
@@ -642,10 +955,136 @@ static void immunity_and_piercing_cases(void)
     assert(d.selection[0] == 12 && d.score >= HM_WIN);
 }
 
+/* (F) Nothing changes when no monster effect is weighed: 200 seeded boards
+ * planned with the table below, one hash each of result, score, nodes and the
+ * twelve selection bytes, recorded from the planner before effects existed.
+ * The rules here return no effects, so every board must hash the same. */
+#define REGRESSION_BOARDS 200
+static const unsigned regression[REGRESSION_BOARDS] = {
+    0x31f4a7ecu, 0x6d4237c2u, 0x19b58c59u, 0x41fe7eb1u, 0xa94cbd37u, 0xf1fc1875u,
+    0x65b20f2cu, 0xf5bbc16au, 0xa94cbd37u, 0xd06c00edu, 0x9c361dffu, 0xf2603b55u,
+    0xd7508353u, 0xfa93ea4bu, 0xe6bcae6bu, 0xdd4af69fu, 0x6f54c989u, 0xa94cbd37u,
+    0x0f548366u, 0xf1fc1875u, 0x6a30e2a5u, 0x4ea47c38u, 0xccf09679u, 0x466623d2u,
+    0x3567cee4u, 0x284cae81u, 0x59207e26u, 0xa94cbd37u, 0x0ff779f9u, 0xa94cbd37u,
+    0x5b1afc73u, 0xa07c0e5cu, 0xa94cbd37u, 0x1d8c5353u, 0x5479ab35u, 0x139f6a11u,
+    0x78fd0e2fu, 0xa6592569u, 0x85940df5u, 0x5d98b89bu, 0x0b2b6e82u, 0x312cc734u,
+    0xe094bce2u, 0xa94cbd37u, 0x0431ddf3u, 0x9c6ae529u, 0xa94cbd37u, 0x59207e26u,
+    0x4a5ee44au, 0x53cab99cu, 0x5268e671u, 0xa50f48aau, 0x1c122d9au, 0xa94cbd37u,
+    0xa94cbd37u, 0xe1baaea0u, 0x2c0c7eefu, 0xaaa1e225u, 0xa94cbd37u, 0x6eeb15d5u,
+    0x1be37971u, 0x5b9a804cu, 0x3306a2c9u, 0xa94cbd37u, 0xd641709eu, 0x292f01f4u,
+    0x4a451d4du, 0xf1fc1875u, 0x59207e26u, 0x0233dcd5u, 0xddda1b7fu, 0x7b7efacdu,
+    0x43b7b3f6u, 0x100262adu, 0xe9de2fd5u, 0x72906dcfu, 0xf1fc1875u, 0xf1fc1875u,
+    0xa94cbd37u, 0xa94cbd37u, 0xf1fc1875u, 0xa94cbd37u, 0xc39af09cu, 0xb3d4add4u,
+    0x7cc4b5fau, 0x0bb5cd9eu, 0x651e246fu, 0x3d2625c0u, 0x3450eb77u, 0x4c6a96d5u,
+    0xc0de6575u, 0x9150e1e1u, 0x79facaaau, 0xf1fc1875u, 0xa94cbd37u, 0x2ec67da6u,
+    0x498b58b9u, 0xbf965fefu, 0x3567cee4u, 0xdbef1a09u, 0x14e14dbau, 0xba249f35u,
+    0x3567cee4u, 0x0233dcd5u, 0xe151dfddu, 0x7fe3b782u, 0xde4347adu, 0xcf3454e2u,
+    0x06777f80u, 0xa94cbd37u, 0x326f8206u, 0x9ab09e72u, 0x227bc023u, 0xa94cbd37u,
+    0x4ec09684u, 0x12d98ae6u, 0xea0550dau, 0xd5997f4au, 0x9935a10fu, 0xa94cbd37u,
+    0x4bfabba5u, 0x6cacdfd1u, 0x63f7489au, 0xa5a4d737u, 0x14e14dbau, 0x87a03cc9u,
+    0x1cfd9f0bu, 0xa94cbd37u, 0x6a707fe8u, 0x2ec67da6u, 0xe6db8ba6u, 0xc7eb3db0u,
+    0x13c2fcb0u, 0xa94cbd37u, 0x5c9379aeu, 0xb1c9546du, 0xf1693975u, 0x0233dcd5u,
+    0xdfd2f916u, 0xd5b7e3bbu, 0x4b2a0ddau, 0xaa4f3113u, 0x6dc4ef2du, 0x783a3cf7u,
+    0xf1fc1875u, 0x810c4c06u, 0xf1fc1875u, 0x23935f29u, 0xbc4470f6u, 0x1a6d4d4cu,
+    0x03d90d17u, 0x75a3f9feu, 0x1d3392bdu, 0x02421b9fu, 0x5f00f834u, 0xa94cbd37u,
+    0x5aecb996u, 0x85940df5u, 0xa94cbd37u, 0xf1fc1875u, 0x1ba8fdc6u, 0x7eba48ffu,
+    0x6edac95cu, 0xa1e73e74u, 0x152e900fu, 0x3458c160u, 0xd885740bu, 0x56496601u,
+    0x82931600u, 0x7d7c518au, 0xcee6f5a4u, 0x3567cee4u, 0xb00939d6u, 0x0233dcd5u,
+    0xfc667a68u, 0x59677e8fu, 0x0cbfc82eu, 0x8e4eee82u, 0x92987c9au, 0xb2c5389bu,
+    0x8bc1aae0u, 0x35405883u, 0x59207e26u, 0xf1fc1875u, 0xf7b04d1cu, 0x0fbed4bdu,
+    0xd4638ce4u, 0xa94cbd37u, 0x80600c56u, 0x1243d659u, 0x23eb3bc2u, 0xa94cbd37u,
+    0xf1fc1875u, 0x0acef963u, 0x158d7c5cu, 0x21d0adf7u, 0xe73375bcu, 0x87ad9d44u,
+    0xc6fb14b0u, 0x359cb9ebu,
+};
+static unsigned rng = 12345u;
+static unsigned roll(unsigned n) { rng = rng * 1103515245u + 12345u; return (rng >> 16) % n; }
+static int pick(const int *from, int n) { return from[roll((unsigned)n)]; }
+static unsigned mix(unsigned h, int v)
+{
+    int i;
+    for (i = 0; i < 4; i++) { h ^= (unsigned)((v >> (i * 8)) & 0xff); h *= 16777619u; }
+    return h;
+}
+static HmCard random_monster(void)
+{
+    static const int flags[] = {0, 0, HM_USED, HM_DEFENSE, HM_IMMUNE, HM_PIERCE, HM_DOOM, HM_DOOM_SPARE};
+    HmCard c = card(1 + (int)roll(40));
+    c.attack = (int)roll(35) * 100; c.defense = (int)roll(35) * 100;
+    c.star = (int)roll(11); c.star2 = (int)roll(11); c.flags = pick(flags, 8);
+    c.worth = (int)roll(3) * 100;
+    return c;
+}
+static HmCard random_magic(void)
+{
+    static const int effects[] = {320, 329, 330, 332, 336, 337, 338, 339, 340, 341, 342, 343,
+                                  344, 345, 346, 347, 348, 349, 350, 661, 662, 663, 669, 672};
+    static const int types[] = {20, 20, 20, 21, 22, 23};
+    /* Two picks as one call's arguments would be rolled in the compiler's
+       order (gcc right to left, clang left to right): the type is rolled
+       first, which is the order the regression table was made with. */
+    const int type = pick(types, 6);
+    HmCard c = magic(pick(effects, 24), type);
+    c.id = 200 + (int)roll(30);
+    return c;
+}
+static HmDecision random_plan(HmBoard b, HmOptions o)
+{
+    HmDecision retail = {{0}, 0, 0, 0};
+    int use_retail = (int)roll(2), hand = (int)roll(2);
+    if (use_retail) {
+        int i;
+        retail.result = 1 + (int)roll(3);
+        for (i = 0; i < 12; i++) retail.selection[i] = (unsigned char)roll(12);
+    }
+    return hand ? Hm_PlanHand(&b, &o, &rules) : Hm_PlanField(&b, &o, &rules, use_retail ? &retail : 0);
+}
+static void regression_boards(void)
+{
+    int n;
+    rng = 12345u;
+    for (n = 0; n < REGRESSION_BOARDS; n++) {
+        HmBoard b = empty();
+        HmOptions o = opts();
+        HmDecision d;
+        unsigned h = 2166136261u;
+        int i;
+        o.budget = 300;
+        o.attacks = (int)roll(2); o.defense = (int)roll(2); o.spells = (int)roll(2);
+        o.trades = (int)roll(2); o.blind_risk = (int)roll(5) * 25;
+        o.material_cost = (int)roll(3) * 100; o.guardian = (int)roll(2);
+        o.fusion = (int)roll(2); o.materials = 2 + (int)roll(4); o.effective = (int)roll(2);
+        o.blind_defense = (int)roll(2);
+        b.lp = b.max_lp = (int)roll(9) * 1000;
+        b.enemy_lp = (int)roll(9) * 1000;
+        b.terrain = (int)roll(8); b.pinned = (int)roll(4) == 0; b.enemy_pinned = (int)roll(4) == 0;
+        for (i = 0; i < 5; i++) {
+            if (roll(3)) b.own[i] = random_monster();
+            if (roll(3)) { b.enemy[i] = random_monster(); if (roll(4) == 0) b.enemy[i].id = -1; }
+            if (roll(5) == 0) b.back[i] = random_magic();
+            if (roll(5) == 0) { b.enemy_back[i] = random_magic(); b.enemy_back[i].type = 21; }
+            b.enemy_shields[i] = (unsigned char)(roll(4) == 0 ? roll(4) : 0);
+            b.own_shields[i] = (unsigned char)(roll(4) == 0 ? roll(4) : 0);
+            b.enemy_shield_reset[i] = (unsigned char)roll(3);
+            b.own_shield_reset[i] = (unsigned char)roll(3);
+        }
+        for (i = 0; i < 5; i++) if (b.own[i].id) b.own[i].zone = i + 1;
+        b.hand_count = (int)roll(6);
+        for (i = 0; i < b.hand_count; i++) b.hand[i] = roll(2) ? random_monster() : random_magic();
+        d = random_plan(b, o);
+        /* The game knows only 0..3 (a hand play, a field action, end): a
+           4 would leave its field phase waiting forever (duel_scene.c). */
+        assert(d.result >= 0 && d.result <= 3);
+        h = mix(h, d.result); h = mix(h, d.score); h = mix(h, d.nodes);
+        for (i = 0; i < 12; i++) h = mix(h, d.selection[i]);
+        if (!regression[0]) printf("    0x%08xu,%s", h, (n + 1) % 6 ? " " : "\n");
+        else assert(h == regression[n]);
+    }
+}
+
 int main(void)
 {
     tactical_cases(); spell_cases(); hand_cases(); retail_cases(); combat_cases();
-    immunity_and_piercing_cases(); doom_cases(); bounded_fixtures();
-    puts("AI hard mode: tactical, spell, fusion, combat, immunity/piercing and 500 bounded fixtures passed");
+    immunity_and_piercing_cases(); doom_cases(); does_not_attack_into_lethal_combat_damage(); kill_the_drain_not_the_big_one(); heal_100_vs_5000(); lost_attack_needs_real_lethal(); enemy_heal_uses_enemy_life(); boost_follows_target(); boost_target_selects_slots(); magic_recursion_ends(); boost_recursion_ends(); combat_damage_counts_each(); battle_destroy_takes_one(); heal_saves_the_duel(); flip_is_the_only_chance(); play_the_booster(); die_on_purpose(); bounded_fixtures(); regression_boards();
+    puts("AI hard mode: tactical, spell, fusion, combat, immunity/piercing, 500 bounded and 200 regression fixtures passed");
     return 0;
 }

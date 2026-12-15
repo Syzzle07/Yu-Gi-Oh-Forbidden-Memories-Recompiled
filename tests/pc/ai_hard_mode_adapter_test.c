@@ -65,8 +65,27 @@ int MonsterEffects_AiBattleEdge(int attacker_slot, int target_slot, int against_
 int Cards_Valid(int id) { return id > 0 && id < 1024; }
 int Cards_EffectId(int id) { if (id == 999) hidden_lookups++; return id; }
 int Cards_AiId(int id) { return id == ai_card ? ai_value : id; }
-int Cards_MonsterEffects(int card, const MonsterEffect **effects) { (void)card; if (effects) *effects = 0; return 0; }
-int Cards_MonsterEffectsEx(int card, const MonsterEffectEx **effects_ex) { (void)card; if (effects_ex) *effects_ex = 0; return 0; }
+static int effects_card, effects_count;
+int Cards_MonsterEffects(int card, const MonsterEffect **effects)
+{
+    /* Cards 10 and 11 have effects: 10 summons and heals, 11 draws. */
+    static const MonsterEffect list[] = {
+        {MONSTER_WHEN_SUMMON, MONSTER_DO_DAMAGE, MONSTER_TARGET_SELF, -1, -1, 0, 0, 0, 300, 0, 0, -1},
+        {MONSTER_WHEN_DESTROYED, MONSTER_DO_HEAL, MONSTER_TARGET_SELF, -1, -1, 0, 0, 0, 500, 0, 0, -1},
+        {MONSTER_WHEN_DRAW, MONSTER_DO_DESTROY, MONSTER_TARGET_OPPONENT, -1, -1, 0, 0, 0, 0, 0, 0, -1}
+    };
+    effects_card = card; effects_count = card == 10 ? 2 : card == 11 ? 1 : 0;
+    if (effects) *effects = card == 10 ? list : card == 11 ? list + 2 : 0;
+    return effects_count;
+}
+int Cards_MonsterEffectsEx(int card, const MonsterEffectEx **effects_ex)
+{
+    /* Card 10's first effect has one condition (not weighed from the board). */
+    static MonsterEffectEx list[2];
+    list[0].cond_count = 1;
+    if (effects_ex) *effects_ex = card == 10 ? list : 0;
+    return card == 10 ? 2 : 0;
+}
 int Tables_TerrainBonus(int field, int type, int *bonus)
 {
     if (!terrain_override || field != 2 || type != 3) return 0;
@@ -295,6 +314,31 @@ int main(void)
     gDuel_aActiveCards[56] = (AiActiveCard){5, 1000, 1000, 0x0200, 0, 1, 0, 0};
     b = board(&o);
     assert(!(b.enemy[0].flags & HM_PIERCE));
+
+    /* Monster effects reach the board from the card's list, only for a
+     * card the AI may see; the option and a rules table without effects
+     * leave them out. */
+    reset();
+    gDuel_aActiveCards[1] = (AiActiveCard){10, 1000, 1000, 0, 0, 1, 0, 0};
+    gDuel_aActiveCards[56] = (AiActiveCard){11, 1000, 1000, 0, 0, 1, 0, 0};
+    o = options(); b = board(&o);
+    assert(b.own_fx_count[0] == 2 && b.own_fx[0][0].when == MONSTER_WHEN_SUMMON);
+    assert(b.own_fx[0][1].action == MONSTER_DO_HEAL && b.own_fx[0][1].amount == 500);
+    assert(b.own_fx[0][0].conds == 1 && b.own_fx[0][1].conds == 0);
+    /* A "magic" keeps its card, a big amount is clamped, never wrapped. */
+    assert(b.own_fx[0][0].card == 0 && b.own_fx[0][0].amount == 300);
+    assert(b.enemy_fx_count[0] == 1 && b.enemy_fx[0][0].when == MONSTER_WHEN_DRAW);
+    assert(effects_of(0, b.own_fx[1]) == 0);
+    o.effects = 0; b = board(&o); assert(!b.own_fx_count[0] && !b.enemy_fx_count[0]);
+    o.effects = 1; hidden_mode = 1; gDuel_aActiveCards[56].flags = HM_DOWN; b = board(&o);
+    assert(b.enemy[0].id == -1 && !b.enemy_fx_count[0]);
+    hidden_mode = 2; gDuel_aActiveCards[56].flags = 0; b = board(&o);
+    assert(b.enemy[0].id == 11 && b.enemy_fx_count[0] == 1);
+    /* A face-down monster has no effects yet, its own or the player's. */
+    gDuel_aActiveCards[56].flags = HM_DOWN;
+    b = board(&o); assert(b.enemy_fx_count[0] == 0);
+    gDuel_aActiveCards[56].flags = 0; gDuel_aActiveCards[1].flags = HM_DOWN;
+    b = board(&o); assert(b.own_fx_count[0] == 0);
 
     reset(); gDuel_aActiveCards[11].card_id = 10;
     assert(run() == 1 && gAi_Selection.bytes[0] == 11 && !original_calls);

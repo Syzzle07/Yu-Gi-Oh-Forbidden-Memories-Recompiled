@@ -13,6 +13,7 @@ Mods window and apply to subsequent decisions.
 | Setting | Behavior |
 |---|---|
 | Plan hand plays | Score single cards, field upgrades, fusion chains and useful spell plays. Off uses the original hand script. |
+| Weigh monster effects | Count a monster's own effects when planning. Damage is worth 4 a Life Point, and a lethal amount wins the plan; a heal is worth the loss it prevents on the next turn, and one that makes the AI survive a lethal turn is worth the duel; a kill is worth the monster, plus what its draw step keeps costing; a boost is worth the attacks it turns; a draw-step effect counts every turn the monster survives; a flip counts at half, since it may never be attacked; a losing attack is still made when the attacker's "when destroyed" effect wins the duel; an attack that takes lethal "combat" damage first is never made. A face-down player card never gives the AI its effects, and a count it cannot know is worth half. Off plans as if no monster had effects. |
 | Search fusion chains | Include fusion and equip chains in planned hand plays. Requires Plan hand plays. |
 | Choose guardian stars | Compare both stars for new monster plays, including when using the original hand script. Each star is scored by the plan it leads to: holding in the safer stance, or winning a fight (what that removes and deals) and staying in attack through the opponent's turn. A star that only helps an attack the monster will not make does not decide, so a monster that will defend takes the star that holds. |
 | Plan attack sequences | Search attack orders, preserving stronger attackers when an economical attacker suffices. An attack costs what the attacker risks left in attack position through the opponent's turn (against what it can see and one more 1800 ATK monster), so a wall does not trade its defense for a few points; a direct attack for 0 is never made. Avoids futile 0-damage attacks into battle-immune monsters, counts piercing damage against defense targets, and chains attackers when needed to break N-hit battle immunity (`first_attacked`, `destroyed_after_2_attacks`, `destroyed_after_3_attacks`). Check winning sequences before fixed wall-card defense. |
@@ -65,7 +66,11 @@ every fusion candidate. No win-rate improvement has yet been measured.
 
 Card definitions, fusion recipes, equip compatibility, and face-up
 `battle_immunity` / `piercing` monster effects use the running game's rules,
-including table/card mods. Spell/trap effect evaluation models the retail
+including table/card mods. A monster's other effects (summon, flip, draw,
+combat, destroyed, destroy_opponent; heal, damage, destroy, boost, magic,
+change field) are weighed by the planner as above when **Weigh monster
+effects** is on; a "magic" entry is weighed only when the card's retail
+effect is one the spell planner knows. Spell/trap effect evaluation models the retail
 effects identified by `Cards_EffectId`. Arbitrary replacement effects, damage
 multipliers and stateful fusion/equip callbacks cannot be fully predicted.
 Compatibility callbacks may be queried repeatedly during planning and should
