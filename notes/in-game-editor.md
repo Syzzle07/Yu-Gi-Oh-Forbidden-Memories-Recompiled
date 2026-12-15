@@ -14,6 +14,8 @@ each opens what the other saved.
 - **The cards.** The disc's 722 on the left, with a search by name or number; the one chosen on the right: name, ATK,
   DEF, level, attribute, guardian stars and type. ATK and DEF go in tens, up to 5110, which is what the disc's records
   hold. **As on the disc** takes the mod's changes to that card away.
+- The first mod you open starts on the card the game showed behind the editor, and the bar says so ("Kuriboh is on the
+  screen: open or name a mod to change it.").
 - **Save** writes the mod. **Play it** saves, turns the mod on and restarts the game with it.
 - The game is paused while the editor is open. Escape (Back on a phone) goes back one step, and asks first when
   something is not saved.
@@ -26,7 +28,9 @@ and file of the mod stays as it was. Comments in a `mod.json` written by hand ar
 Each step ends with the FM Editor still working and able to open what this one saves.
 
 1. **Cards**: the disc's cards, as above. Done.
-2. **Touch a card to edit it**: from a screen of the game that shows a card, the editor opens on that card.
+2. **Touch a card to edit it**: from a screen of the game that shows a card, the editor opens on that card. Its first
+   part is done: the editor reads the card on screen (the viewer's, the Library's, Build Deck's, the duel's cursor) as
+   it opens and starts the first mod on it. A touch on the card itself, opening the editor from it, is what is left.
 3. **Drops**: the opponents' pools. The proof is our own `mods/drop-missing-cards`, made again with this editor alone.
 4. **Fusions, equips, rituals and the opponents' decks**, then the duelists.
 5. **New cards and pictures**.

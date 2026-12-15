@@ -115,7 +115,7 @@ LUA_SOURCES = {
 
 # Its names, and those of the in-game editor that runs on it (how it writes a mod, the disc's cards), are not lent to code mods (nor their headers,
 # build_game32.py write_sdk): once lent, they could never change.
-LUA_NAME = re.compile(r"lua(open|i|[A-Z])?_|MemoriesLua|Editor(Window|Ui|Data)_|JsonText_|ModProject_|Cards_Disc")
+LUA_NAME = re.compile(r"lua(open|i|[A-Z])?_|MemoriesLua|Editor(Window|Ui|Data)_|JsonText_|ModProject_|Cards_(Disc|OnScreen)")
 
 
 BACKENDS = {
