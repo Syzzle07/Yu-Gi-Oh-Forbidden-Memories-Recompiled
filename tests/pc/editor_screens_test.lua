@@ -5,8 +5,9 @@ local folder = ...
 local press
 
 local texts = {}        -- what the last draw wrote: {x = , middle = , text = }
+local fills = {}        -- what it filled: {x = , y = , w = , h = , color = }
 local closed = false
-local saved = {}        -- every yfm.project.save call: {folder = , name = , cards = }
+local saved = {}        -- every yfm.project.save call: {folder = , name = , cards = , drops = }
 local played = {}       -- every yfm.project.play call's folder
 local save_fails = false
 local mods = {}         -- what yfm.project.list gives
@@ -15,7 +16,7 @@ local on_screen = nil   -- the card the game shows, yfm.cards.on_screen
 
 local ui = {unit = 1, touch = 0}
 function ui.text_width(text) return 8 * (utf8.len(text) or 0) end
-function ui.fill() end
+function ui.fill(x, y, w, h, color) fills[#fills + 1] = {x = x, y = y, w = w, h = h, color = color} end
 function ui.clip() end
 function ui.text(x, middle, text) texts[#texts + 1] = {x = x, middle = middle, text = text} end
 function ui.close() closed = true end
@@ -27,6 +28,14 @@ function cards.disc(id)
             level = 4, type = 3, attribute = 1, star1 = 1, star2 = 2}
 end
 
+-- Two opponents, their pools small, so an edit of one can be worked out exactly.
+local disc_pools = {
+    [1] = {pow = {[1] = 1024, [2] = 1024}, bcd = {[1] = 2048}, tec = {[2] = 2048}},
+    [2] = {pow = {[7] = 2048}, bcd = {[7] = 2048}, tec = {[7] = 2048}},
+}
+local pools = {count = 2, names = {[1] = "Simon Muran", [2] = "Teana"}}
+function pools.disc(opponent, pool) return (disc_pools[opponent] or {})[pool] end
+
 local project = {}
 function project.list() return mods end
 function project.id_used() return false end
@@ -35,9 +44,9 @@ function project.read(name)
     if manifest then return manifest end
     return nil, "cannot read " .. name
 end
-function project.save(name, title, changed)
+function project.save(name, title, changed, drops)
     if save_fails then return nil, "disk full" end
-    saved[#saved + 1] = {folder = name, name = title, cards = changed}
+    saved[#saved + 1] = {folder = name, name = title, cards = changed, drops = drops}
     return true
 end
 function project.play(name)
@@ -45,7 +54,7 @@ function project.play(name)
     return nil, "no restart"
 end
 
-yfm = {ui = ui, cards = cards, project = project}
+yfm = {ui = ui, cards = cards, project = project, pools = pools}
 
 -- A fresh editor, drawn once; `options` may give the mods and their manifests.
 local function start(options)
@@ -63,7 +72,7 @@ local function start(options)
 end
 
 local function show()
-    texts = {}
+    texts, fills = {}, {}
     draw(960, 720)
 end
 
@@ -71,6 +80,17 @@ local function has(text)
     for _, t in ipairs(texts) do
         if t.text == text then return t end
     end
+end
+
+-- The button of a text: what was filled under it, its colour, and whether it was drawn disabled.
+local function button_of(text)
+    local t = has(text)
+    assert(t, "no button: " .. tostring(text))
+    local found
+    for _, f in ipairs(fills) do
+        if f.y <= t.middle and t.middle < f.y + f.h and f.x <= t.x and t.x < f.x + f.w then found = f end
+    end
+    return found
 end
 
 function press(text)
@@ -310,6 +330,56 @@ check("8c. the first mod opened starts on the card the game shows, and says so",
     assert(after("Name") == "Card 1", "the second starts at card 1")
 end)
 
+-- The bar's message keeps its room beside the title and the buttons, at every width: the tabs are a row of their own.
+check("8e. the bar shows its whole message, at 960 and at 640 wide", function()
+    for _, width in ipairs({960, 640}) do
+        start({mods = {{name = "Old", folder = "old"}}, manifests = {old = {name = "Old", cards = {{replace = 2, attack = 3000}}}}})
+        press("Old")
+        press("002  Card 2")
+        press("3000")
+        type("1500")
+        press("Save")
+        texts = {}
+        draw(width, 720)
+        assert(has("Saved."), width .. ": \"Saved.\" is shown whole")
+        save_fails = true
+        press("002  Card 2")
+        press("1500")
+        type("1600")
+        press("Save")
+        texts = {}
+        draw(width, 720)
+        assert(has("disk full"), width .. ": the reason is shown whole")
+        save_fails = false
+    end
+end)
+
+-- The tab of the screen shown looks chosen: the accent colour, its text as usual, not greyed; the other is a
+-- normal button, and pressing the chosen one does nothing.
+check("8f. the current tab looks chosen, and pressing it does nothing", function()
+    local colors = dofile(folder .. "widgets.lua").colors
+    start()
+    create_mod("My Mod 2!")
+    local function tab(title, chosen)
+        local button = button_of(title)
+        assert(button, title .. " is a button")
+        if chosen then
+            assert(button.color == colors.accent, title .. " is drawn in the accent colour")
+            assert(button.color ~= colors.disabled, title .. " is not drawn disabled")
+        else
+            assert(button.color == colors.button, title .. " is a normal button")
+        end
+    end
+    tab("Cards", true)
+    tab("Drops", false)
+    press("Cards")   -- the one shown: nothing happens
+    assert(has("Search a name or number"), "still on the cards")
+    press("Drops")
+    tab("Drops", true)
+    tab("Cards", false)
+    assert(has("S/A-POW"), "the drops screen")
+end)
+
 check("8d. with no card on the screen, or one the disc lacks, card 1", function()
     start()
     create_mod("My Mod 2!")
@@ -343,6 +413,56 @@ check("9. request_close is true with nothing unsaved and false otherwise", funct
     press("1000")
     type("1500")
     assert(request_close() == false, "a change")
+end)
+
+-- --- drops ----------------------------------------------------------------
+
+local Pools = dofile(folder .. "pools.lua")
+
+-- Enters a card into the pool shown with `weight`: "Add a card", its name searched, then the weight.
+local function give(id, weight)
+    press("Add a card")
+    press("A name or number")
+    type("card " .. id)
+    press(string.format("%03d  Card %d", id, id))
+    press("1")
+    type(tostring(weight))
+end
+
+-- The proof: from a new mod, drop-missing-cards' drops for Simon Muran entered through the Drops screen.
+check("10. drop-missing-cards' Simon Muran drops are entered through the screen and saved", function()
+    start()
+    create_mod("My Mod 2!")
+    press("Drops")
+    press("S/A-POW")
+    give(20, 40)
+    give(21, 30)
+    give(22, 20)
+    press("B/C/D")
+    give(20, 20)
+    give(21, 20)
+    press("Save")
+    assert(#saved == 1, "saved once")
+    local drops = saved[1].drops
+    assert(drops and drops[1], "the drops of opponent 1")
+    local want = {pow = {[20] = 40, [21] = 30, [22] = 20}, bcd = {[20] = 20, [21] = 20}}
+    for pool, weights in pairs(want) do
+        local edit = drops[1][pool]
+        assert(edit, pool .. " written")
+        local listed = {}
+        for card, weight in pairs(edit) do
+            if card ~= "replace" then listed[card] = weight end
+        end
+        local applied = Pools.apply(disc_pools[1][pool], listed, edit.replace)
+        assert(applied, pool .. " applies")
+        local total = 0
+        for _, weight in pairs(applied) do total = total + weight end
+        assert(total == 2048, pool .. " adds up to 2048")
+        for card, weight in pairs(weights) do
+            assert(applied[card] == weight, pool .. " card " .. card .. " is " .. tostring(applied[card]))
+        end
+    end
+    assert(not saved[1].drops[2] or next(saved[1].drops[2]) == nil, "nothing of another opponent")
 end)
 
 for _, c in ipairs(checks) do

@@ -183,6 +183,15 @@ int main(void)
     assert(!FreeDuelProgress_Count(1, &have, &can));
     disc_ok = 1;
     assert(!FreeDuelProgress_Count(1, &have, &can)); /* not tried again */
+    /* Asked again every frame while it cannot be read: nothing is kept of a half-done pool, and nothing leaks
+     * (the check runs under ctest's leak tools where the build has them). */
+    FreeDuelProgress_Reset();
+    disc_ok = 0;
+    for (int i = 0; i < 64; i++) assert(!FreeDuelProgress_Count(1, &have, &can));
+    disc_ok = 1;
+    assert(!FreeDuelProgress_Count(1, &have, &can)); /* the failed read is kept until a reset */
+    FreeDuelProgress_Reset();
+    assert(FreeDuelProgress_Count(1, &have, &can)); /* read at last, once the disc is back */
 
     FreeDuelProgress_Reset();
     Tables_Clear();

@@ -19,7 +19,7 @@ return function(app)
     end
 
     local function open(folder, title, manifest)
-        app.project = app.Project.new(yfm.cards, app.names, folder, title, manifest)
+        app.project = app.Project.new(yfm.cards, app.names, folder, title, manifest, app.pools())
         app.message = ""
         app.show("cards")
     end

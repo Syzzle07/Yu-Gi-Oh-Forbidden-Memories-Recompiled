@@ -16,8 +16,28 @@ local app = {
     -- mod opened starts on it, and is the last to.
     on_screen = yfm.cards.on_screen,
 }
-local screens = {mods = ui.include("mods.lua")(app), cards = ui.include("cards.lua")(app)}
+local screens = {
+    mods = ui.include("mods.lua")(app),
+    cards = ui.include("cards.lua")(app),
+    drops = ui.include("drops.lua")(app),
+}
 local screen = "mods"
+
+-- The two screens of a mod, its cards and its drops, switched between in the bar.
+local TABS = {{name = "cards", title = "Cards"}, {name = "drops", title = "Drops"}}
+
+-- The pools the editor works with: the game's disc and names, the editor's own arithmetic (pools.lua).
+local Pools = ui.include("pools.lua")
+
+function app.pools()
+    local pools = {apply = Pools.apply, edit_for = Pools.edit_for, same = Pools.same, total = Pools.total}
+    if yfm.pools then
+        pools.names, pools.count, pools.disc = yfm.pools.names, yfm.pools.count, yfm.pools.disc
+    else
+        pools.names, pools.count, pools.disc = {}, 0, function() return nil end
+    end
+    return pools
+end
 
 function app.show(name)
     screen = name
@@ -89,9 +109,26 @@ local function bar(width)
     end
 end
 
+-- The mod's two screens, its cards and its drops: a row of their own under the bar, so the bar's message keeps its
+-- width. The one shown looks chosen (its accent colour, its text as usual); pressing it does nothing. Returns the
+-- height it took.
+local function tabs(width, top)
+    if not app.project then return 0 end
+    local w, u, gap = app.w, ui.unit, 8 * ui.unit
+    local x, row = 2 * gap, w.row
+    for _, tab in ipairs(TABS) do
+        local tab_width = ui.text_width(tab.title) + 24 * u
+        w:button("tab_" .. tab.name, x, top, tab_width, tab.title, {accent = screen == tab.name})
+        x = x + tab_width + gap
+    end
+    return row + gap
+end
+
 function draw(width, height)
     app.w:begin()
-    screens[screen].draw(app.w.row + 16 * ui.unit, width, height)
+    local top = app.w.row + 16 * ui.unit
+    top = top + tabs(width, top)
+    screens[screen].draw(top, width, height)
     if app.asking then app.w:shut() end
     bar(width)
     app.w:finish()
@@ -115,6 +152,8 @@ local function act(action)
     elseif id == "save_leave" then
         app.asking = nil
         if app.save() then leave(false) end
+    elseif id and id:match("^tab_") then
+        app.show(id:sub(5))
     else screens[screen].act(action) end
 end
 

@@ -4,10 +4,13 @@
 #include "platform.h"
 #include "pc/cards/cards.h"
 #include "pc/cards/cards_on_screen.h"
+#include "pc/cards/disc_pools.h"
+#include "pc/cards/tables.h"
 #include "pc/compat/fs.h"
 #include "pc/compat/posix.h" /* fsync, and a rename() that replaces, on Windows too */
 #include "pc/debug/log.h"
 #include "pc/debug/recorder.h"
+#include "pc/free_duel/duelists.h"
 #include "pc/mods/json.h"
 #include "pc/mods/json_write.h"
 #include "pc/mods/mod_project.h"
@@ -49,6 +52,42 @@ static int cards_disc(lua_State *L)
     set_integer(L, "attribute", facts.attribute);
     set_integer(L, "star1", facts.star1);
     set_integer(L, "star2", facts.star2);
+    return 1;
+}
+
+/* --- yfm.pools --------------------------------------------------------- */
+
+/* The disc's pool names as mods write them, in the disc's order. */
+static const struct {
+    const char *name;
+    int pool;
+} pool_names[] = {{"pow", DISC_POOL_POW}, {"bcd", DISC_POOL_BCD}, {"tec", DISC_POOL_TEC}, {"deck", DISC_POOL_DECK}};
+
+static int pool_of(const char *name)
+{
+    for (size_t i = 0; i < sizeof(pool_names) / sizeof(pool_names[0]); i++) {
+        if (strcmp(name, pool_names[i].name) == 0) return pool_names[i].pool;
+    }
+    return -1;
+}
+
+/* The disc's pool of an opponent: {[card id] = weight}, no zeros, or nil. */
+static int pools_disc(lua_State *L)
+{
+    int duelist = (int)luaL_checkinteger(L, 1);
+    int pool = pool_of(luaL_checkstring(L, 2));
+    const unsigned short *row = pool < 0 ? NULL : DiscPools_Row(duelist, pool);
+    if (!row) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 32);
+    for (int id = 1; id <= CARD_COUNT; id++) {
+        if (row[id - 1]) {
+            lua_pushinteger(L, row[id - 1]);
+            lua_rawseti(L, -2, id);
+        }
+    }
     return 1;
 }
 
@@ -260,6 +299,85 @@ typedef struct SaveRequest {
     int count, room;
 } SaveRequest;
 
+/* A drop edit as the script gives it: {[card id] = weight, replace = true|nil}. */
+typedef struct SavePool {
+    ModProjectPool pool;
+    const char *duelist;
+    char *body;
+    int present;
+} SavePool;
+
+typedef struct SavePools {
+    SavePool *pools; /* DUELISTS * 3, by (opponent - 1) * 3 + pow/bcd/tec */
+    JsonText *texts;
+    int count, room;
+} SavePools;
+
+static const char *const drop_pools[] = {"pow", "bcd", "tec"};
+
+/* A weight written by name when the name means only this card, else by number. */
+static void add_card(lua_State *L, JsonText *text, int *first, int id)
+{
+    char name[256], written[16];
+    int only = Cards_DiscNameUtf8(id, name, sizeof(name)) && Cards_Named(name) == id;
+    if (!only) snprintf(written, sizeof(written), "%d", id);
+    if (!*first) JsonText_Add(text, ", ");
+    *first = 0;
+    if (only) JsonText_String(text, name);
+    else JsonText_Add(text, written);
+    JsonText_Add(text, ": ");
+    JsonText_Number(text, (long)lua_tointeger(L, -1));
+}
+
+static int collect_pools(lua_State *L)
+{
+    SavePools *pools = lua_touserdata(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    for (lua_pushnil(L); lua_next(L, 2); lua_pop(L, 1)) {
+        lua_Integer opponent = lua_tointeger(L, -2);
+        if (!lua_isinteger(L, -2) || !lua_istable(L, -1)) return luaL_error(L, "drops are tables by their opponent");
+        if (opponent < 1 || opponent > DUELISTS) return luaL_error(L, "opponent %d is not 1 to %d", (int)opponent, DUELISTS);
+        for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+            SavePool *pool;
+            int which = -1, first = 1;
+            JsonText *text;
+            if (!lua_isstring(L, -2) || !lua_istable(L, -1)) return luaL_error(L, "a drop is a pool by its name");
+            for (int i = 0; i < 3; i++) {
+                if (!strcmp(lua_tostring(L, -2), drop_pools[i])) which = i;
+            }
+            if (which < 0) return luaL_error(L, "a drop is pow, bcd or tec");
+            if (pools->count == pools->room) return luaL_error(L, "too many drops");
+            pool = &pools->pools[(size_t)(opponent - 1) * 3 + which];
+            text = &pools->texts[pools->count];
+            pool->pool.key = "drops";
+            pool->pool.pool = drop_pools[which];
+            pool->duelist = Tables_DuelistNames[opponent];
+            pool->pool.duelist = pool->duelist;
+            pool->present = 1;
+            JsonText_Add(text, "{");
+            lua_getfield(L, -1, "replace");
+            if (lua_toboolean(L, -1)) {
+                JsonText_Add(text, "\"replace\": true");
+                first = 0;
+            }
+            lua_pop(L, 1);
+            for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+                if (!lua_isinteger(L, -2) || !lua_isinteger(L, -1))
+                    return luaL_error(L, "a card is its number and a whole weight");
+                if (lua_tointeger(L, -2) < 1 || lua_tointeger(L, -2) > CARD_COUNT)
+                    return luaL_error(L, "card %d is not 1 to %d", (int)lua_tointeger(L, -2), CARD_COUNT);
+                if (lua_tointeger(L, -1) < 0) return luaL_error(L, "a weight is 0 or more");
+                add_card(L, text, &first, (int)lua_tointeger(L, -2));
+            }
+            JsonText_Add(text, "}");
+            if (text->failed) return luaL_error(L, "not enough memory");
+            pool->pool.body = text->text;
+            pools->count++;
+        }
+    }
+    return 0;
+}
+
 static int collect_cards(lua_State *L)
 {
     SaveRequest *request = lua_touserdata(L, 1);
@@ -290,26 +408,50 @@ static int collect_cards(lua_State *L)
     return 0;
 }
 
+static int same_duelist(const char *written, const char *duelist)
+{
+    int id = Duelists_Named(written);
+    return id > 0 && !strcmp(Duelists_Name(id), duelist);
+}
+
 static int project_save(lua_State *L)
 {
     const char *folder = luaL_checkstring(L, 1), *name = luaL_optstring(L, 2, NULL);
     char path[PATH_SIZE], directory[PATH_SIZE], why[256] = "not enough memory";
     static ModProjectCard cards[CARD_COUNT];
     static JsonText fields[CARD_COUNT + 1];
+    static SavePool pools[DUELISTS * 3];
+    static JsonText bodies[DUELISTS * 3 + 1];
+    static ModProjectPool edits[DUELISTS * 3];
     SaveRequest request = {cards, fields, 0, CARD_COUNT};
-    ModProject project = {folder, name, cards, 0, card_named};
+    SavePools drops = {pools, bodies, 0, DUELISTS * 3};
+    ModProject project = {folder, name, cards, 0, card_named, NULL, 0, NULL};
     JsonText out = {0};
     FILE *there;
     char *old = NULL;
     int status, ok = 0;
+    for (int i = 0; i < DUELISTS * 3; i++) pools[i].present = 0;
     if (!manifest_path(L, path, folder)) return 2;
-    lua_settop(L, 3);
+    lua_settop(L, 4);
     lua_pushcfunction(L, collect_cards);
     lua_pushlightuserdata(L, &request);
     lua_pushvalue(L, 3);
     status = lua_pcall(L, 2, 0, 0);
+    if (status == LUA_OK && !lua_isnil(L, 4)) {
+        lua_pushcfunction(L, collect_pools);
+        lua_pushlightuserdata(L, &drops);
+        lua_pushvalue(L, 4);
+        status = lua_pcall(L, 2, 0, 0);
+    }
     if (status == LUA_OK) {
+        int count = 0;
+        for (int i = 0; i < DUELISTS * 3; i++) {
+            if (pools[i].present) edits[count++] = pools[i].pool;
+        }
         project.count = request.count;
+        project.pools = edits;
+        project.pool_count = count;
+        project.same_duelist = same_duelist;
         there = fopen(path, "rb");
         if (there) fclose(there);
         if (there && !(old = read_whole(path))) snprintf(why, sizeof(why), "mod.json cannot be read");
@@ -321,6 +463,7 @@ static int project_save(lua_State *L)
         }
     }
     for (int i = 0; i <= request.count; i++) JsonText_Free(&fields[i]);
+    for (int i = 0; i <= drops.count; i++) JsonText_Free(&bodies[i]);
     JsonText_Free(&out);
     free(old);
     if (status != LUA_OK) return lua_error(L);
@@ -374,6 +517,23 @@ static int project_play(lua_State *L)
     return 2;
 }
 
+static int install_pools(lua_State *L)
+{
+    static const luaL_Reg pools[] = {{"disc", pools_disc}, {NULL, NULL}};
+    lua_createtable(L, 0, 1);
+    lua_pushinteger(L, DUELISTS);
+    lua_setfield(L, -2, "count");
+    lua_newtable(L);
+    for (int id = 1; id <= DUELISTS; id++) {
+        lua_pushstring(L, Tables_DuelistNames[id]);
+        lua_rawseti(L, -2, id);
+    }
+    lua_setfield(L, -2, "names");
+    luaL_setfuncs(L, pools, 0);
+    lua_setfield(L, -2, "pools");
+    return 0;
+}
+
 int EditorData_Install(lua_State *L)
 {
     static const luaL_Reg cards[] = {{"disc", cards_disc}, {NULL, NULL}};
@@ -393,6 +553,7 @@ int EditorData_Install(lua_State *L)
         lua_setfield(L, -2, "on_screen");
     }
     lua_setfield(L, -2, "cards");
+    install_pools(L);
     luaL_newlib(L, project);
     lua_setfield(L, -2, "project");
     return 0;
