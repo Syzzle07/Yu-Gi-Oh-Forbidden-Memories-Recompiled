@@ -41,6 +41,183 @@ int Hm_KeepValue(HmCard c)
     return 800;
 }
 
+/* ---- Monster effects ("monster_effects", mods/ai-hard-mode/README.md) ----
+ * Each entry is worth what it does in this file's units: damage is 4 a point
+ * (a lethal one HM_WIN: planner.c's attacks() and spell()), removal is a
+ * killed monster's value(e) + 400, a boost is what it adds to the attack
+ * search's score, a heal is 4 a point of the loss it prevents. A face-down
+ * card is unknown (HM_UNSEEN) and a flip may never come, so each is scaled
+ * down by the odds, never counted as certain. A "for_each" count, and an
+ * effect whose conditions are not on the board, are worth half: the board
+ * cannot say how many it would be or whether it fires. */
+#define HM_HALF(n) ((n) / 2)
+static int spell(const HmBoard *b, const HmOptions *o, const HmRules *r,
+                 HmCard c, int *target, int *first);
+static HmDecision attacks(const HmBoard *b, const HmOptions *o);
+/* Damage is worth 4 a point, and a lethal amount is worth the duel: the
+ * opponent's LP for the AI's damage, the AI's own for the player's. */
+static int fx_damage(int lp, int amount, int each)
+{
+    int value = each ? HM_HALF(amount * 4) : amount * 4;
+    return value + (amount >= lp ? HM_WIN : 0);
+}
+static int guarded(const HmBoard *b);
+/* A heal is worth what the spell planner makes one worth (amount * 3 while
+ * the AI has less than 2500 LP, else amount * 1), and -- when the heal makes
+ * the AI survive the next turn's damage that would otherwise end it -- what
+ * a play that saves the duel is worth (HM_WIN, or half when nothing else
+ * does). The loss is guarded()'s: each monster's loss in its safer stance,
+ * or the direct attacks once all of them fall. */
+static int fx_heal(const HmBoard *b, int side, int amount, int each)
+{
+    /* The healed side's own life points: the AI's (side 0) or the player's. */
+    int lp = side ? b->enemy_lp : b->lp;
+    /* Only the AI's own maximum is known: the player's heal is not capped. */
+    int loss = side ? 0 : guarded(b), useful = side ? amount : min(amount, max(0, b->max_lp - lp)), value;
+    if (each) useful = HM_HALF(useful);
+    value = useful * (lp < 2500 ? 3 : 1);
+    /* guarded() already counts a lethal next turn as half a win, so compare
+       with that term taken back out: the raw loss it found. The heal saves
+       the duel when that loss would have ended it and no longer does. */
+    if (loss >= HM_WIN / 2) loss -= HM_WIN / 2;
+    if (lp <= loss && lp + useful > loss) value += HM_WIN / 2;
+    return value;
+}
+/* A boost's worth: what the attack search gains from the row it boosts --
+ * its owner's (side 0: the AI's own, 1: the player's). */
+/* How deep fx_worth may nest: it asks the attack search, which asks it
+ * again (see fx_worth). */
+#define HM_FX_DEPTH 2
+static int s_fx_depth;
+static int fx_boost(const HmBoard *b, const HmOptions *o, const HmEffect *e, int side, int slot)
+{
+    HmBoard next;
+    HmOptions cheap = *o;
+    int i, before, after, score;
+    if (!e->attack && !e->defense) return 0;
+    next = *b;
+    cheap.budget = min(128, o->budget);
+    /* The monsters the target reaches, as monster_effects_duel.c's reaches()
+       reads it, from the effect's owner (`side`): self is the source, own its
+       row, others its row without itself, opponent the other row, all both.
+       "battle" is the monster it battles: not known before the attack. */
+    for (i = 0; i < 5; i++) {
+        int owner = (e->target == HM_TARGET_SELF || e->target == HM_TARGET_OWN ||
+                     e->target == HM_TARGET_OTHERS || e->target == HM_TARGET_ALL) &&
+                    !(e->target == HM_TARGET_SELF && i != slot) &&
+                    !(e->target == HM_TARGET_OTHERS && i == slot);
+        int other = e->target == HM_TARGET_OPPONENT || e->target == HM_TARGET_ALL;
+        HmCard *own = side ? &next.enemy[i] : &next.own[i];
+        HmCard *foe = side ? &next.own[i] : &next.enemy[i];
+        if (owner && own->id) { own->attack = clamp(own->attack + e->attack); own->defense = clamp(own->defense + e->defense); }
+        if (other && foe->id) { foe->attack = clamp(foe->attack + e->attack); foe->defense = clamp(foe->defense + e->defense); }
+    }
+    before = attacks(b, &cheap).score; after = attacks(&next, &cheap).score;
+    /* The attack search's gain, from the AI's side of the score: the AI's own
+       row boosted is a gain, the player's a loss (the AI's attacks get worse),
+       both (all) whatever the search nets. A "for_each" count is unknown: half. */
+    score = e->each ? HM_HALF(after - before) : after - before;
+    return side ? -score : score;
+}
+/* The monsters a "for_each" of the enemy at `slot` counts, as the game
+ * does (monster_effects_duel.c's counted()): the owner side's face-up
+ * monsters, the other side's or both. -1 when it cannot be known: the type
+ * and attribute filters are not on this board. */
+static int fx_each_count(const HmBoard *b, const HmEffect *e, int side)
+{
+    int own = 0, enemy = 0, i;
+    if (e->each == HM_EACH_NONE) return 1;
+    /* A face-down monster is not counted yet; the hidden enemy's id (-1) is
+       one, as counted() takes a card that is there. */
+    for (i = 0; i < 5; i++) {
+        if (b->own[i].id > 0 && !(b->own[i].flags & HM_DOWN)) own++;
+        if (b->enemy[i].id && !(b->enemy[i].flags & HM_DOWN)) enemy++;
+    }
+    /* whose is relative to the effect's owner, as counted() reads it. */
+    if (e->each == HM_EACH_OWN) return side ? enemy : own;
+    if (e->each == HM_EACH_OPPONENT) return side ? own : enemy;
+    if (e->each == HM_EACH_ALL) return own + enemy;
+    return -1;
+}
+/* The damage the enemy at `slot` does the AI with its "combat" effects. */
+static int fx_combat_damage(const HmBoard *b, int slot)
+{
+    int i, damage = 0;
+    for (i = 0; i < b->enemy_fx_count[slot]; i++) {
+        const HmEffect *e = &b->enemy_fx[slot][i];
+        int count;
+        if (e->when != HM_WHEN_COMBAT || e->action != HM_DO_DAMAGE) continue;
+        count = fx_each_count(b, e, 1);
+        /* An unknown count is at least one and at most the field: half the
+           field's, as the half-unknown rule puts it. */
+        if (count < 0) count = (5 + 5) / 2;
+        damage += e->amount * count;
+    }
+    return damage;
+}
+/* The damage the AI's monster at `slot` does the opponent with its
+ * "destroyed" effects: compared with life points, never with a worth. */
+static int fx_destroyed_damage(const HmBoard *b, int slot)
+{
+    int i, damage = 0;
+    for (i = 0; i < b->own_fx_count[slot]; i++)
+        if (b->own_fx[slot][i].when == HM_WHEN_DESTROYED && b->own_fx[slot][i].action == HM_DO_DAMAGE)
+            damage += b->own_fx[slot][i].amount;
+    return damage;
+}
+/* What one entry of `side` (0 own, 1 enemy) at `slot` does, from `when` on.
+ * A "magic" entry is a retail card's effect: its value is the spell planner's
+ * when the rules can say what the card is, and nothing otherwise. */
+static int fx_worth(const HmBoard *b, const HmOptions *o, const HmRules *r, int side, int slot, int when)
+{
+    const HmEffect *list = side ? b->enemy_fx[slot] : b->own_fx[slot];
+    int n = side ? b->enemy_fx_count[slot] : b->own_fx_count[slot], i, score = 0;
+    /* fx_worth asks the attack search (a "magic" through spell(), a boost
+       through attacks()), which asks fx_worth again for a kill's draw worth:
+       past HM_FX_DEPTH an inner entry is worth nothing, so it ends. */
+    int entered = s_fx_depth < HM_FX_DEPTH;
+    if (!entered) return 0;
+    s_fx_depth++;
+    for (i = 0; i < n; i++) {
+        const HmEffect *e = &list[i];
+        int worth = 0;
+        if (e->when != when) continue;
+        switch (e->action) {
+        case HM_DO_DAMAGE: worth = fx_damage(side ? b->lp : b->enemy_lp, e->amount, e->each); break;
+        case HM_DO_HEAL: worth = fx_heal(b, side, e->amount, e->each); break;
+        case HM_DO_BOOST: worth = fx_boost(b, o, e, side, slot); break;
+        case HM_DO_DESTROY: {
+            int j;
+            /* "battle" takes only the monster it battles, which is not known
+               before the attack: nothing here (the battle's own score has it). */
+            if (e->target == HM_TARGET_BATTLE) break;
+            for (j = 0; j < 5; j++) {
+                const HmCard *c = side ? &b->own[j] : &b->enemy[j];
+                if (!c->id || (e->target == HM_TARGET_SELF && j != slot)) continue;
+                worth += c->id < 0 ? 1400 : value(*c) + 400;
+            }
+            if (e->each) worth = HM_HALF(worth);
+            break;
+        }
+        case HM_DO_MAGIC:
+            if (r && r->card && e->card > 0) {
+                HmCard magic = r->card(e->card);
+                int target = 0, first = 0;
+                magic.type = 20;
+                worth = spell(b, o, r, magic, &target, &first);
+            }
+            break;
+        default: worth = 0;
+        }
+        /* Its conditions are not weighed (the board has no MonsterEffectEx):
+           it may not fire at all, so it is worth half, never certain. */
+        if (e->conds) worth = HM_HALF(worth);
+        score += worth;
+    }
+    s_fx_depth--;
+    return score;
+}
+
 static int enemy_perm_immune(const HmBoard *b, int own_slot, int enemy_slot)
 {
     if (b->enemy[enemy_slot].flags & HM_IMMUNE) return 1;
@@ -179,6 +356,9 @@ int Hm_ChooseStar(const HmBoard *b, const HmOptions *o, HmCard c, int pinned)
     return answer;
 }
 
+/* The rules a field plan was given, for the helpers that need a card's
+ * effects (fx_worth's "magic"): set by Hm_PlanField, 0 outside a plan. */
+static const HmRules *s_plan_rules;
 typedef struct { int a, t, damage, removed, lost, gain, uncertain, walled; } Attack;
 typedef struct {
     const HmBoard *b;
@@ -265,10 +445,22 @@ static int attack_options(AttackSearch *s, unsigned used, unsigned dead, unsigne
                 /* Only "always" saves an attacker: the shields and the "attacked_by" ones are a defender's. */
                 int a_imm = (a.flags & HM_IMMUNE) != 0;
                 int pierce = own_pierces(s->b, i, j);
-                int kills, lost = 0;
+                int kills, lost = 0, doomed_by_effect;
                 diff = a.attack + Hm_StarBonus(a.star, e.star) - (def_pos ? e.defense : e.attack) +
                     attack_edge(s->b, a, j);
-                if (diff < 0 || (diff == 0 && (def_pos || e_imm || (!s->o->trades && !a_imm)))) continue;
+                /* A "combat" effect that damages the AI for as much as its
+                   LP before the battle's damage kills it: never that attack. */
+                if (s->o->effects && s->b->lp > 0 && fx_combat_damage(s->b, j) >= s->b->lp)
+                    continue;
+                /* A lost battle is still a play when what the attacker's
+                   destruction does wins the duel (a "destroyed" effect). */
+                doomed_by_effect = s->o->effects && s->b->enemy_lp > 0 &&
+                    fx_destroyed_damage(s->b, i) >= s->b->enemy_lp;
+                if (!doomed_by_effect) {
+                    if (diff < 0 || (diff == 0 && (def_pos || e_imm || (!s->o->trades && !a_imm)))) continue;
+                } else {
+                    diff = max(diff, 0);
+                }
                 kills = (def_pos ? diff > 0 : diff >= 0) && !e_imm;
                 /* A battle that destroys both: the winner is lost as in a trade. */
                 if ((a.flags | e.flags) & (HM_DOOM | HM_DOOM_SPARE)) {
@@ -309,9 +501,15 @@ static int attack_options(AttackSearch *s, unsigned used, unsigned dead, unsigne
                 } else {
                     unsigned next_dead = kills ? (dead | (1u << j)) : dead;
                     move.removed = kills ? value(e) + 400 : 0;
+                    /* A killed monster no longer burns or heals each draw:
+                       the removal is worth what its draw step keeps costing
+                       (or giving) the AI, once per turn it would survive. */
+                    if (kills && s->o->effects)
+                        move.removed += fx_worth(s->b, s->o, s_plan_rules, 1, j, HM_WHEN_DRAW);
                     move.lost = (lost || (diff == 0 && !a_imm)) ? value(a) + 400 + emptied(s->b, i, dead, kills ? (1u << j) : 0) :
                         exposed(s->b, i, next_dead);
-                    move.gain = move.damage * 4 + move.removed - move.lost;
+                    if (doomed_by_effect) move.gain += HM_WIN;
+                    move.gain += move.damage * 4 + move.removed - move.lost;
                 }
             }
             out[n++] = move;
@@ -523,7 +721,8 @@ HmDecision Hm_PlanField(const HmBoard *b, const HmOptions *o, const HmRules *r,
                         const HmDecision *retail)
 {
     HmDecision best = {{0}, 0, 0, 0}, a;
-    int i, target, score, first, lead;
+    int i, target, score, first, lead = 0, draw;
+    s_plan_rules = r;
     if (retail && !o->attacks && !o->defense && !o->spells) return *retail;
     if (retail && retail->result == 2) {
         int slot = retail->selection[9];
@@ -532,6 +731,22 @@ HmDecision Hm_PlanField(const HmBoard *b, const HmOptions *o, const HmRules *r,
         if (is_attack && !o->attacks) { best = *retail; best.score = 1; }
     }
     if (o->attacks) best = attacks(b, o);
+    /* The draw step's effects are what the field gives its owner each turn
+       (a burn monster, a heal that holds), the opponent's against it: they
+       are added to whatever action leads, so they decide between plays of
+       equal worth, and they count even when no attack is worth making. */
+    draw = 0;
+    if (o->effects) {
+        int side, slot;
+        for (side = 0; side < 2; side++) for (slot = 0; slot < 5; slot++) {
+            int n = side ? b->enemy_fx_count[slot] : b->own_fx_count[slot];
+            if (!n || !(side ? b->enemy[slot].id : b->own[slot].id)) continue;
+            /* fx_worth is the effect's worth to its owner: the AI's own
+               add, the player's take away. */
+            draw += side ? -fx_worth(b, o, r, side, slot, HM_WHEN_DRAW) :
+                fx_worth(b, o, r, side, slot, HM_WHEN_DRAW);
+        }
+    }
     lead = o->attacks ? best.score : 0;
     if (o->spells) for (i = 0; i < 5; i++) if (b->back[i].id && !(b->back[i].flags & HM_USED)) {
         score = spell(b, o, r, b->back[i], &target, &first);
@@ -546,6 +761,10 @@ HmDecision Hm_PlanField(const HmBoard *b, const HmOptions *o, const HmRules *r,
             best = a;
         }
     }
+    /* The draw step's worth, on whichever action leads: it decides between
+       plays of equal worth. The wall-to-defense return below is the retail
+       order's own fixed play, scored 0. */
+    if (o->effects) best.score += draw;
     /* Without situational defense the retail order holds: a back-row card
        first, then its walls to defense before any attack (also when the
        planner played no card where the script would have). */
@@ -622,6 +841,21 @@ static void consider_monster(HandSearch *s, HmCard card, int count, int field)
         if (card.attack >= s->b->enemy_lp) hit += HM_WIN;
     }
     score = value(card) - old + hit - min(safety(s->b, card, 0), safety(s->b, card, 1)) / 2;
+    /* What the summon does (a heal, a burn, a kill) and what the monster
+       gives each draw after it: as if it were on the field already. */
+    if (s->o->effects && s->r->effects) {
+        HmBoard next = *s->b;
+        HmEffect list[HM_FX_MAX];
+        int n = s->r->effects(card.id, list), k;
+        if (n > HM_FX_MAX) n = HM_FX_MAX; /* never past the list's room */
+        next.own[dest] = card;
+        for (k = 0; k < n; k++) next.own_fx[dest][k] = list[k];
+        next.own_fx_count[dest] = (unsigned char)n;
+        score += fx_worth(&next, s->o, s->r, 0, dest, HM_WHEN_SUMMON) + fx_worth(&next, s->o, s->r, 0, dest, HM_WHEN_DRAW);
+        /* Set face down, the summon does not fire but the flip may, when
+           the player attacks it: counted at the odds it is attacked. */
+        score += fx_worth(&next, s->o, s->r, 0, dest, HM_WHEN_FLIP) / 2;
+    }
     score -= s->o->material_cost * count;
     for (i = 0; i < count; i++) score -= Hm_KeepValue(s->b->hand[s->path[i]]) / 12;
     if (!s->best.result || score > s->best.score) {
@@ -670,6 +904,7 @@ HmDecision Hm_PlanHand(const HmBoard *b, const HmOptions *o, const HmRules *r)
 {
     HandSearch s = {b, o, r, {{0}, 0, 0, 0}, 0, {0}};
     int i, j, slot, target, score, immediate, first;
+    s_plan_rules = r;
     /* Score every single-card option before spending the bounded fusion budget. */
     for (i = 0; i < b->hand_count; i++) {
         HmCard c = b->hand[i];
