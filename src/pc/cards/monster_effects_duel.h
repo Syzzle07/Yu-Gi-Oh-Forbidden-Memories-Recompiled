@@ -160,6 +160,16 @@ int MonsterEffects_DuelCardAttacks(int side, int card_id);
  * with the disc's cards. */
 int MonsterEffects_AiStats(const void *record, int stats);
 int MonsterEffects_AiBattleEdge(int attacker_slot, int target_slot, int against_defense);
+/* The same slots, and the margin the search has for that attack: `margin`
+ * itself when no monster effect of either card matters, and otherwise, for
+ * one above 0, 0 when this side's life points would be 0 or less after the
+ * battle's "combat" damage, 0 when the target's battle immunity keeps it (in
+ * defense, no piercing), 1 when it stays but the attack still deals damage
+ * (attack position, or defense with piercing), and 1 when the battle
+ * destroys both and the attacker's immunity does not spare it. Piercing
+ * alone leaves the margin as it is. A face-down target's effects are not
+ * known, and a margin of 0 or less stays as it is. */
+int MonsterEffects_AiAttackWorth(int attacker_slot, int target_slot, int against_defense, int margin);
 
 #endif
 

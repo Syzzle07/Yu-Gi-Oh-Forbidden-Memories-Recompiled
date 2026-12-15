@@ -1,8 +1,9 @@
 /* The CPU's view of "combat" monster effects (monster_effects_duel.h:
- * MonsterEffects_AiStats, MonsterEffects_AiBattleEdge), the AI snapshot and
- * the attack search that use it (Ai_ExportSideSnapshot, AiScript_FindKiller), and
- * that view held against the battle itself. Compile as 32-bit for the
- * game's display-object layout. */
+ * MonsterEffects_AiStats, MonsterEffects_AiBattleEdge,
+ * MonsterEffects_AiAttackWorth), the AI snapshot and the attack search that
+ * use it (Ai_ExportSideSnapshot, AiScript_FindKiller), and that view held
+ * against the battle itself. Compile as 32-bit for the game's display-object
+ * layout. */
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -112,6 +113,22 @@ static MonsterEffect combat(int target, int attack, int defense, int type)
 static MonsterEffect each(MonsterEffect e, int whose, int type)
 {
     e.each = (unsigned char)whose; e.each_type = (signed char)type;
+    return e;
+}
+/* A "while face up" effect of `action` (battle immunity, destroy both...). */
+static MonsterEffect face_up(int action, int amount)
+{
+    MonsterEffect e;
+    memset(&e, 0, sizeof(e));
+    e.when = MONSTER_WHEN_FACE_UP; e.action = (unsigned char)action; e.target = MONSTER_TARGET_SELF;
+    e.amount = (short)amount; e.type = -1; e.attribute = e.each_attribute = -1; e.each_type = -1;
+    return e;
+}
+/* A "combat" damage of `amount` to the opponent. */
+static MonsterEffect burn(int amount)
+{
+    MonsterEffect e = face_up(MONSTER_DO_DAMAGE, amount);
+    e.when = MONSTER_WHEN_COMBAT;
     return e;
 }
 static int stats(int attack, int defense) { return defense << 16 | attack; }
@@ -324,6 +341,82 @@ int main(void)
     gDuel_aActiveCards[56].attack = 65535;
     assert(killer(56, 0) == 0);            /* a tie does not win */
     stat_cap = 9999;
+
+    /* AiAttackWorth: the margin kept when no monster effect of either card
+     * matters, and the rules that cut it. Slots: 1 the CPU's, 56 the player's. */
+    setup(); put(PLAYER, 0, GIANT, 1); put(CPU, 0, STEER, 1);
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 600);
+    assert(MonsterEffects_AiAttackWorth(1, 56, 1, 600) == 600);
+    assert(MonsterEffects_AiAttackWorth(1, 56, 1, -200) == -200);
+    /* Battle immunity in defense, no piercing: nothing gained, whatever the
+     * margin; in attack the damage it takes is still worth 1. */
+    effect(GIANT, face_up(MONSTER_DO_BATTLE_IMMUNITY, 0));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 1, 600) == 0);
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 1);
+    assert(MonsterEffects_AiAttackWorth(1, 56, 1, -200) == -200);     /* no win, no cut */
+    /* Piercing: some damage even into its defense; against an ordinary
+     * monster it changes nothing. */
+    effect(STEER, face_up(MONSTER_DO_PIERCING, 0));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 1, 600) == 1);
+    setup(); put(PLAYER, 0, GIANT, 1); put(CPU, 0, STEER, 1);
+    effect(STEER, face_up(MONSTER_DO_PIERCING, 0));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 1, 600) == 600);
+    /* The target's "combat" damage would take this side to 0: no attack. */
+    setup(); put(PLAYER, 0, GIANT, 1); put(CPU, 0, STEER, 1);
+    gDuel_aSideStates[CPU].life_points.unsigned_value = 900;
+    effect(GIANT, burn(1000));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 0);
+    gDuel_aSideStates[CPU].life_points.unsigned_value = 1500;
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 600);
+    /* A "for_each" damage counts: 200 for each face-up Dragon, two of them
+     * (the foe and the baby), so 400, not 200. */
+    setup(); put(PLAYER, 0, GIANT, 1); put(CPU, 0, STEER, 1); put(PLAYER, 1, DRAGON_FOE, 1);
+    put(PLAYER, 2, BABY, 1);
+    gDuel_aSideStates[CPU].life_points.unsigned_value = 400;
+    effect(GIANT, each(burn(200), MONSTER_EACH_ALL, TYPE_DRAGON));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 0);
+    gDuel_aSideStates[CPU].life_points.unsigned_value = 500;
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 600);
+    /* A face-down target is not known: its effects leave the margin. */
+    setup(); put(PLAYER, 0, GIANT, 0); put(CPU, 0, STEER, 1);
+    gDuel_aSideStates[CPU].life_points.unsigned_value = 900;
+    effect(GIANT, burn(1000));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 600);
+    /* Destroy both: worth 1, but not when the attacker's own immunity spares
+     * it (then the attack is a plain winning one and keeps its margin). */
+    setup(); put(PLAYER, 0, GIANT, 1); put(CPU, 0, STEER, 1);
+    effect(GIANT, face_up(MONSTER_DO_DESTROY_BOTH, 0));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 1);
+    effect(STEER, face_up(MONSTER_DO_BATTLE_IMMUNITY, 0));
+    assert(MonsterEffects_AiAttackWorth(1, 56, 0, 600) == 600);   /* the attacker's immunity spares it */
+    /* Cards without effects: the margin for every pair tried, unchanged. */
+    setup(); put(PLAYER, 0, GIANT, 1); put(CPU, 0, STEER, 1); put(CPU, 1, BABY, 1);
+    gDuel_aSideStates[CPU].life_points.unsigned_value = 8000;
+    {
+        int a, t, against, margin;
+        for (a = 1; a <= 5; a++) {
+            for (t = 56; t <= 60; t++) {
+                for (against = 0; against <= 1; against++) {
+                    for (margin = -500; margin <= 500; margin += 500) {
+                        assert(MonsterEffects_AiAttackWorth(a, t, against, margin) == margin);
+                    }
+                }
+            }
+        }
+    }
+
+    /* FindKiller with two beatable targets, the stronger one destroying both:
+     * the plain one is picked; alone, the destroy_both one is still attacked
+     * (a last choice, not no choice). */
+    setup(); put(PLAYER, 0, GIANT, 1); put(PLAYER, 1, DRAGON_FOE, 1); put(CPU, 0, STEER, 1);
+    gDuel_aActiveCards[1] = (AiActiveCard){STEER, 2000, 1300, DUEL_CARD_FLAG_OCCUPIED, 0, 0, 0, 0};
+    gDuel_aActiveCards[56] = (AiActiveCard){GIANT, 1000, 1000, DUEL_CARD_FLAG_OCCUPIED, 0, 0, 0, 0};
+    gDuel_aActiveCards[57] = (AiActiveCard){DRAGON_FOE, 1500, 1400, DUEL_CARD_FLAG_OCCUPIED, 0, 0, 0, 0};
+    assert(killer(56, 0) == 1 && killer(57, 0) == 1);
+    effect(DRAGON_FOE, face_up(MONSTER_DO_DESTROY_BOTH, 0));
+    assert(MonsterEffects_AiAttackWorth(1, 57, 0, 2000) == 1);   /* the last choice */
+    assert(killer(56, 0) == 1);            /* the plain one, full worth */
+    assert(killer(57, 0) == 1);            /* alone, the last choice is still taken */
     puts("monster effects: the CPU's view of combat boosts passed");
     return 0;
 }

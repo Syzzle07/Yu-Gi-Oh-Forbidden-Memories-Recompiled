@@ -1635,6 +1635,59 @@ int MonsterEffects_AiBattleEdge(int attacker_slot, int target_slot, int against_
     return attack - (against_defense ? target_defense : target_attack);
 }
 
+/* What the monster at `record` does with a "combat" effect of `action`:
+ * the damage it would deal there, every entry of it with its count (a
+ * "for_each" damage of 200 counting three monsters is 600), for the AI's
+ * look ahead. */
+static int ai_combat_action(int record, int action)
+{
+    const MonsterEffect *effects;
+    int n, e, total = 0;
+    if (record < 0 || !monster_zone(record) || !S.card[record] || !S.face_up[record]) return 0;
+    n = Cards_MonsterEffects(S.card[record], &effects);
+    for (e = 0; e < n; e++) {
+        int count;
+        if (effects[e].when != MONSTER_WHEN_COMBAT || effects[e].action != action) continue;
+        count = counted(&effects[e], record, -1, -1);
+        total += effects[e].amount * count;
+    }
+    return total;
+}
+
+/* The "combat" damage the monster at `record` does, if it would hit this
+ * side (a damage effect takes the owner's opponent's life points). */
+static int ai_incoming_damage(int record)
+{
+    if (record < 0 || owner(record) == gDuel_bActiveSide) return 0;
+    return ai_combat_action(record, MONSTER_DO_DAMAGE);
+}
+
+int MonsterEffects_AiAttackWorth(int attacker_slot, int target_slot, int against_defense, int margin)
+{
+    int attacker = ai_record(attacker_slot), target = ai_record(target_slot), damage, immune, piercing, both;
+    if (!S.ready || attacker < 0 || target < 0 || attacker == target) return margin;
+    /* A face-down target is hidden: its effects are not known to the AI
+       until the battle flips it (as AiBattleEdge leaves them out). */
+    if (!S.face_up[target] || gDuel_aCardRecords[target].status.f.flags & DUEL_CARD_FLAG_FACE_DOWN) return margin;
+    if (margin <= 0) return margin;
+    /* This side's life points after the battle's "combat" damages. */
+    damage = ai_incoming_damage(target) + ai_incoming_damage(attacker);
+    if (damage && (int)gDuel_aSideStates[gDuel_bActiveSide].life_points.unsigned_value - damage <= 0) return 0;
+    immune = MonsterEffects_BattleImmunity(attacker, target) != 0;
+    piercing = MonsterEffects_HasPiercingDamage(attacker, target);
+    both = MonsterEffects_DestroysBoth(target) || MonsterEffects_DestroysBoth(attacker);
+    /* Nothing gained: an immune target in defense, which no piercing reaches. */
+    if (immune && against_defense && !piercing) return 0;
+    /* It stays, but there is damage still (attack position, or defense with
+       piercing): some gain, the last choice. Piercing alone is no loss. */
+    if (immune) return 1;
+    /* The battle takes both monsters: the attacker goes too, so it is no
+       gain over a battle it would win (the plain one beside it), and only
+       worth something when nothing else is. */
+    if (both && !MonsterEffects_HasBattleImmunity(attacker)) return 1;
+    return margin;
+}
+
 void MonsterEffects_Stats(const void *pointer, int *attack, int *defense)
 {
     const DuelCardRecord *card = pointer;
