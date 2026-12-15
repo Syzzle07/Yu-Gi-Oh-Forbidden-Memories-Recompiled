@@ -1,7 +1,8 @@
 -- Tests editor/project.lua without the game:
--- ./tmp/luatest.exe tests/pc/editor_project_test.lua editor/project.lua editor/names.lua
-local project_path, names_path = ...
+-- ./tmp/luatest.exe tests/pc/editor_project_test.lua editor/project.lua editor/names.lua editor/pools.lua
+local project_path, names_path, pools_path = ...
 local Project, Names = dofile(project_path), dofile(names_path)
+local Pools = pools_path and dofile(pools_path)
 
 local CARDS = {
     {name = "Blue-eyes White Dragon", attack = 3000, defense = 2500, level = 8, type = 0, attribute = 0,
@@ -143,5 +144,68 @@ local function test9()
     assert(type(written) == "table" and size(written) == 0, "a manifest read and saved untouched writes no card")
 end
 
+-- --- drops ----------------------------------------------------------------
+
+local DISC_POOLS = {
+    [1] = {pow = {[1] = 1000, [2] = 1048}, bcd = {[2] = 2048}, tec = {[3] = 2048}},
+    [2] = {pow = {[4] = 2048}, bcd = {[5] = 1024, [6] = 1024}, tec = {[5] = 1024, [6] = 1024}},
+    [3] = {pow = {[1] = 2048}, bcd = {[1] = 2048}, tec = {[1] = 2048}},
+}
+local disc_reads = 0
+local pools = pools_path and {count = 3, names = {[1] = "Simon Muran", [2] = "Teana", [3] = "Jono"},
+    apply = Pools.apply, edit_for = Pools.edit_for, same = Pools.same,
+    disc = function(opponent, pool)
+        disc_reads = disc_reads + 1
+        return (DISC_POOLS[opponent] or {})[pool]
+    end}
+
+local function pooled(manifest) return Project.new(game, Names, "mods/x", "x", manifest, pools) end
+
+local function drops_tests()
+    local p = pooled()
+    assert(p:opponents() == 3 and p:opponent_name(1) == "Simon Muran", "the opponents and their names")
+    assert(p:opponent_of("simon muran") == 1 and p:opponent_of("2") == 2, "an opponent by name or number")
+    assert(p:opponent_of("Nobody") == nil, "an unknown opponent is none")
+    local reads = disc_reads
+    assert(p:disc_pool(1, "pow")[1] == 1000 and p:disc_pool(1, "pow")[1] == 1000 and disc_reads == reads + 1,
+           "the disc's pool is read once")
+    assert(not p:pool_changed(1, "pow") and not p:unsaved(), "untouched, the pool is the disc's and nothing is unsaved")
+
+    p:set_weight(1, "pow", 2, 500)
+    assert(p:pool(1, "pow")[2] == 500, "the weight set")
+    assert(p:pool(1, "pow")[1] == 1548, "the rest scaled as the port scales them")
+    assert(p:pool_changed(1, "pow") and p:opponent_changed(1) and p:unsaved(), "a change, unsaved")
+    local edit = p:drop_edit(1, "pow")
+    assert(edit and edit[2] == 500 and not edit.replace, "the shortest edit lists the card")
+
+    p:take_out(1, "pow", 1)
+    assert(p:pool(1, "pow")[1] == nil, "a card taken out")
+    p:reset_pool(1, "pow")
+    assert(not p:pool_changed(1, "pow") and not p:unsaved(), "as on the disc again, nothing unsaved")
+
+    local q = pooled({drops = {["SIMON MURAN"] = {pow = {["2"] = 100, replace = true}, bcd = 5},
+                               Nobody = {pow = {[1] = 1}}}})
+    assert(q:pool(1, "pow")[2] == 2048 and q:pool(1, "pow")[1] == nil,
+           "a pool read by name, its card by number, made as the port makes it")
+    assert(not q:pool_changed(1, "bcd"), "what the editor cannot read is not shown")
+
+    -- The loader applies every entry in turn: "all" to each opponent, then the others.
+    local r = pooled({drops = {["SIMON MURAN"] = {pow = {["2"] = 100, replace = true}},
+                               all = {pow = {[1] = 512}}, Teana = {bcd = {[4] = 1024}}}})
+    assert(r:pool(1, "pow")[2] == 2048 and r:pool(1, "pow")[1] == nil,
+           "an all entry scales every opponent's pool, then the named one's replace applies")
+    assert(r:pool(2, "pow")[1] == 512, "all reaches every opponent")
+    assert(r:pool(2, "bcd")[4] == 1024 and r:pool(2, "bcd")[5] == 512, "a named opponent's entry, the rest scaled")
+
+    local writes = {}
+    q:set_weight(2, "tec", 5, 200)
+    q:save(function(folder, name, cards, drops) writes[#writes + 1] = {folder, name, cards, drops} return true end)
+    assert(writes[1][4][2] and writes[1][4][2].tec[5] == 200, "the drops are written with the cards")
+    assert(writes[1][4][1] == nil, "a pool left as the file has it is not written again")
+    assert(writes[1][4][2].pow == nil, "and another pool of the same opponent is not")
+    assert(not q:unsaved(), "after a save nothing is unsaved")
+end
+
 for _, test in ipairs({test1, test2, test3, test4, test5, test6, test7, test8, test9}) do test() end
+if pools_path then drops_tests() end
 print("editor project: ok")

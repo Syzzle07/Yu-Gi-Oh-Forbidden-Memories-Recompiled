@@ -1,7 +1,7 @@
 #ifndef MEMORIES_PC_EDITOR_DATA_H
 #define MEMORIES_PC_EDITOR_DATA_H
-/* `yfm.cards` and `yfm.project`: the game's data and the mods the player
- * edits, for the in-game editor's scripts only (editor_window.h).
+/* `yfm.cards`, `yfm.project` and `yfm.pools`: the game's data and the mods the
+ * player edits, for the in-game editor's scripts only (editor_window.h).
  *
  *   yfm.cards.count                 the disc's cards: 722
  *   yfm.cards.disc(id)              {id, name, attack, defense, level, type, attribute, star1, star2} as the disc has
@@ -11,10 +11,17 @@
  *   yfm.project.list()              the mods in the player's own mods folder: {{id =, name =, folder =}, ...}
  *   yfm.project.id_used(id)         whether a mod of this run, the player's or the game's own, has that id
  *   yfm.project.read(folder)        a mod's mod.json as tables and values, or nil and why
- *   yfm.project.save(folder, name, cards)
+ *   yfm.project.save(folder, name, cards, drops)
  *                                   writes the cards into the mod's mod.json (mod_project.h), making the mod when there
  *                                   is none (`name` is then needed; nil keeps the one it has): `cards` is {[id] = {field = value}}, all the fields the mod is to have
- *                                   for each card named. true, or nil and why
+ *                                   for each card named. `drops` (or nil) is {[opponent] = {pow = edit, bcd = edit, tec = edit}}:
+ *                                   a pool's {[card id] = weight, replace = true|nil}, and an empty table takes the pool
+ *                                   away. true, or nil and why
+ *
+ *   yfm.pools.count                 the disc's 39 opponents
+ *   yfm.pools.names                 their disc names by id (1 to 39), as mods write them: "Simon Muran"
+ *   yfm.pools.disc(opponent, pool)  the disc's pool ("pow", "bcd", "tec" or "deck") as {[card id] = weight}, no
+ *                                   zeros, whatever mods this run has; nil when the disc cannot give it
  *
  *   yfm.project.play(folder)        turns the mod on and restarts the game with it. Does not return when it does; nil and
  *                                   why when it cannot

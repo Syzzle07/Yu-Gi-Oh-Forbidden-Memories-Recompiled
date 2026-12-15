@@ -13,13 +13,22 @@ typedef struct ModProjectCard { int id; const char *fields; } ModProjectCard;
 extern const char *const ModProject_Fields[];   /* "name", "description", "attack", "defense", "type",
                                                    "attribute", "level", "stars" */
 
+/* One opponent's pool the editor changed: the edit's whole text, "{}" to take it away. `key` is "drops" or "decks",
+ * `duelist` the opponent's name on the disc, `pool` "pow", "bcd" or "tec", and NULL in "decks", whose body is the
+ * duelist's value itself. */
+typedef struct ModProjectPool { const char *key, *duelist, *pool, *body; } ModProjectPool;
+
 typedef struct ModProject {
     const char *id, *name;            /* written first when `old` is NULL; `name` also replaces the old one when
                                         not NULL */
-    const ModProjectCard *cards;      /* no card twice */
+    const ModProjectCard *cards;      /* no card twice; may be NULL when count is 0 */
     int count;
     int (*card_named)(const char *name);   /* a card's number by its disc name, 0 for none ("replace" may be a
                                              name); may be NULL */
+    const ModProjectPool *pools;
+    int pool_count;
+    int (*same_duelist)(const char *written, const char *duelist);   /* whether a name in the file is that
+                                                                       opponent; NULL: the same text */
 } ModProject;
 
 /* The new mod.json in `out`, laid out by JsonText_Value (indent 0) and ended with a newline: 1, or 0 with why in

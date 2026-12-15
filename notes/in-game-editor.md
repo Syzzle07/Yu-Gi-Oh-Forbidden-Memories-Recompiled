@@ -16,6 +16,10 @@ each opens what the other saved.
   hold. **As on the disc** takes the mod's changes to that card away.
 - The first mod you open starts on the card the game showed behind the editor, and the bar says so ("Kuriboh is on the
   screen: open or name a mod to change it.").
+- **The drops**, under the Drops button: the opponents on the left, changed ones marked; on the right one of their pools
+  (S/A-POW, B/C/D or S/A-TEC) as the mod makes it, its cards by weight with their chance in percent of 2048. A card's
+  weight is typed in the field, **Add a card** searches the disc's 722 for one, **Take out** removes the chosen card and
+  **As on the disc** puts the pool back as the disc has it.
 - **Save** writes the mod. **Play it** saves, turns the mod on and restarts the game with it.
 - The game is paused while the editor is open. Escape (Back on a phone) goes back one step, and asks first when
   something is not saved.
@@ -32,6 +36,7 @@ Each step ends with the FM Editor still working and able to open what this one s
    part is done: the editor reads the card on screen (the viewer's, the Library's, Build Deck's, the duel's cursor) as
    it opens and starts the first mod on it. A touch on the card itself, opening the editor from it, is what is left.
 3. **Drops**: the opponents' pools. The proof is our own `mods/drop-missing-cards`, made again with this editor alone.
+   Done: Drops is a second screen, `editor/drops.lua` (`yfm.pools` in `editor_data.h`).
 4. **Fusions, equips, rituals and the opponents' decks**, then the duelists.
 5. **New cards and pictures**.
 6. **The map**, edited on the map.
@@ -49,7 +54,7 @@ keys and the on-screen keyboard, and the game stands still behind it. Its screen
 | File | What it is |
 |---|---|
 | `editor/main.lua` | the functions the game calls, the bar at the top, the questions |
-| `editor/mods.lua`, `editor/cards.lua` | the screens |
+| `editor/mods.lua`, `editor/cards.lua`, `editor/drops.lua` | the screens |
 | `editor/project.lua` | one mod being edited: the disc's cards with its changes over them |
 | `editor/widgets.lua` | buttons, lists and text fields |
 | `editor/names.lua` | the disc's names of types, attributes and stars |

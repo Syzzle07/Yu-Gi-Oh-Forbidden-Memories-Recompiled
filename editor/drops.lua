@@ -1,0 +1,158 @@
+-- The drops of the mod open: the opponents on the left, one of their pools on the right.
+return function(app)
+    local ui, w = app.ui, app.w
+    local opponent, pool, chosen = 1, "pow", nil
+    local adding, search, found = false, "", {}
+    local typed = {}   -- the weight field as it is being typed
+    local screen = {}
+
+    local POOLS = {{key = "pow", title = "S/A-POW"}, {key = "bcd", title = "B/C/D"}, {key = "tec", title = "S/A-TEC"}}
+
+    function screen.shown()
+        opponent, pool, chosen, adding, typed = 1, "pow", nil, false, {}
+        search, found = "", {}
+        w:scroll_to("opponents", opponent)
+    end
+
+    -- Escape leaves the search, then the screen.
+    function screen.back()
+        if not adding then return false end
+        adding = false
+        return true
+    end
+
+    local function filter()
+        found = app.project:search(search)
+        w:scroll_to("found", 1)
+    end
+
+    local function weight_of(card) return app.project:pool(opponent, pool)[card] or 0 end
+
+    -- The lines of the right side, each a function drawing itself at y: while a finger's keyboard covers the lower
+    -- half, the line being typed in comes first, as cards.lua does.
+    local function draw_lines(x, y, room, height, gap)
+        local u = ui.unit
+        local focused = w:focused()
+        local lines = {}
+        local function line(keys, draw) lines[#lines + 1] = {keys = keys, draw = draw} end
+
+        line({}, function()
+            local button = (room - 2 * gap) // 3
+            for i, each in ipairs(POOLS) do
+                local mark = app.project:pool_changed(opponent, each.key) and " *" or ""
+                w:button("pool_" .. each.key, x + (i - 1) * (button + gap), y, button, each.title .. mark,
+                         {accent = each.key == pool})
+            end
+        end)
+        if adding then
+            line({search = true}, function()
+                local tag = ui.text_width("Search") + 8 * u
+                local cancel = ui.text_width("Cancel") + 24 * u
+                w:label(x, y, tag, "Search", app.colors.muted)
+                w:field("search", x + tag, y, room - tag - cancel - gap, search,
+                        {max = 30, keeps = true, placeholder = "A name or number"})
+                w:button("cancel_add", x + room - cancel, y, cancel, "Cancel")
+            end)
+        else
+            line({weight = true}, function()
+                local tag = ui.text_width("Weight") + 8 * u
+                local text = chosen and (typed.weight or tostring(weight_of(chosen))) or ""
+                w:label(x, y, tag, "Weight", app.colors.muted)
+                w:field("weight", x + tag, y, room - tag, text,
+                        {digits = true, max = 5, placeholder = "Pick a card"})
+            end)
+        end
+        line({}, function()
+            if adding then return end
+            local button = (room - 2 * gap) // 3
+            w:button("add", x, y, button, "Add a card")
+            w:button("take_out", x + button + gap, y, button, "Take out", {disabled = chosen == nil})
+            w:button("reset_pool", x + 2 * (button + gap), y, button, "As on the disc",
+                     {disabled = not app.project:pool_changed(opponent, pool)})
+        end)
+        line({}, function()
+            local list_height = math.max(height - y - gap, w.row)
+            if adding then
+                w:list("found", x, y, room, list_height, #found, function(i)
+                    return string.format("%03d  %s", found[i], app.project:disc(found[i]).name)
+                end, found[1])
+            else
+                local cards = app.project:pool_cards(opponent, pool)
+                local at = {}
+                for i, card in ipairs(cards) do at[card] = i end
+                w:list("drops", x, y, room, list_height, #cards, function(i)
+                    local card = cards[i]
+                    return string.format("%03d  %s", card, app.project:disc(card).name),
+                           string.format("%d  %.1f%%", weight_of(card), weight_of(card) * 100 / 2048)
+                end, chosen and at[chosen])
+            end
+        end)
+
+        local first = 1
+        if ui.touch > 0 then
+            for i, each in ipairs(lines) do
+                if each.keys[focused] then first = i end
+            end
+        end
+        for i = first, #lines do
+            lines[i].draw()
+            if i < #lines then y = y + w.row + gap end
+        end
+    end
+
+    function screen.draw(top, width, height)
+        local gap = 12 * ui.unit
+        local left = width * 2 // 5
+        w:list("opponents", gap, top, left - gap, height - top - gap, app.project:opponents(), function(i)
+            return app.project:opponent_name(i), app.project:opponent_changed(i) and "changed" or nil
+        end, opponent)
+        draw_lines(left + 2 * gap, top, width - left - 3 * gap, height, gap)
+    end
+
+    function screen.act(action)
+        local key, id = action.id, action.id
+        if key == "opponents" and action.row then
+            opponent, chosen, typed = action.row, nil, {}
+        elseif key == "drops" and action.row then
+            local cards = app.project:pool_cards(opponent, pool)
+            chosen, typed = cards[action.row], {}
+        elseif key and key:match("^pool_") then
+            pool, chosen, typed = key:sub(6), nil, {}
+            w:scroll_to("drops", 1)
+        elseif key == "weight" then
+            if chosen and action.kind == "change" then
+                local weight = math.min(math.tointeger(tonumber(action.text)) or 0, 65535)
+                app.project:set_weight(opponent, pool, chosen, weight)
+                typed.weight = action.text
+            elseif action.kind == "done" then
+                typed = {}
+            end
+        elseif key == "add" then
+            adding, search = true, ""
+            filter()
+        elseif key == "cancel_add" then
+            adding = false
+        elseif key == "search" then
+            if action.kind == "change" then
+                search = action.text
+                filter()
+            end
+        elseif key == "found" and action.row then
+            local card = found[action.row]
+            if card then
+                app.project:set_weight(opponent, pool, card, weight_of(card) > 0 and weight_of(card) or 1)
+                chosen, typed, adding = card, {}, false
+            end
+        elseif key == "take_out" and chosen then
+            app.project:take_out(opponent, pool, chosen)
+            chosen, typed = nil, {}
+        elseif key == "reset_pool" then
+            app.project:reset_pool(opponent, pool)
+            chosen, typed = nil, {}
+        elseif key == "found" or key == "drops" then
+            return
+        end
+    end
+
+    return screen
+end

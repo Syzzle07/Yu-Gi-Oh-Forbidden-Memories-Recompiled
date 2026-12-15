@@ -811,8 +811,10 @@ if(BUILD_TESTING)
     add_test(NAME pc_editor_widgets COMMAND memories_lua_script_test tests/pc/editor_widgets_test.lua
         editor/widgets.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_project COMMAND memories_lua_script_test tests/pc/editor_project_test.lua
-        editor/project.lua editor/names.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        editor/project.lua editor/names.lua editor/pools.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_screens COMMAND memories_lua_script_test tests/pc/editor_screens_test.lua editor/
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME pc_editor_pools COMMAND memories_lua_script_test tests/pc/editor_pools_test.lua editor/pools.lua
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_executable(memories_json_write_test tests/pc/json_write_test.c src/pc/mods/json_write.c src/pc/mods/json.c)
     add_executable(memories_mod_project_test tests/pc/mod_project_test.c src/pc/mods/mod_project.c
@@ -1064,7 +1066,7 @@ if(BUILD_TESTING)
         target_compile_options(memories_type_icons_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME pc_type_icons COMMAND memories_type_icons_test)
-    add_executable(memories_free_duel_progress_test tests/pc/free_duel_progress_test.c src/pc/platform/loading.c src/pc/cards/fusion_table.c tests/pc/duelists_stubs.c tests/pc/fields_texture_pack_stub.c src/pc/cards/fields.c src/pc/mods/json.c)
+    add_executable(memories_free_duel_progress_test tests/pc/free_duel_progress_test.c src/pc/platform/loading.c src/pc/cards/fusion_table.c tests/pc/duelists_stubs.c tests/pc/fields_texture_pack_stub.c src/pc/cards/fields.c src/pc/mods/json.c src/pc/cards/disc_pools.c)
     target_include_directories(memories_free_duel_progress_test PRIVATE src)
     target_compile_definitions(memories_free_duel_progress_test PRIVATE MEMORIES_PC)
     if(NOT MSVC)
