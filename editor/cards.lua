@@ -30,6 +30,18 @@ return function(app)
     function screen.shown()
         search, rows, row, choosing, typed = "", {}, 1, nil, {}
         filter()
+        -- The first mod opened starts on the card the game showed, and the bar says which it is.
+        -- A card a mod added is not on the disc: yfm.cards.disc has nothing for it, and the
+        -- rows are then left at the first card.
+        local card = app.start_card()
+        local disc = card and card >= 1 and card <= yfm.cards.count and yfm.cards.disc(card)
+        if disc then
+            for i, id in ipairs(rows) do
+                if id == card then row = i end
+            end
+            w:scroll_to("cards", row)
+            app.message = disc.name .. " is on the screen: open or name a mod to change it."
+        end
     end
 
     function screen.back()

@@ -12,6 +12,9 @@ local app = {
     project = nil,   -- the mod open now
     message = "",    -- one line at the bar's middle
     asking = nil,    -- the question up: "leave" or "play"
+    -- The card the game shows behind the editor, read once as it opens (cards_on_screen.h): the first
+    -- mod opened starts on it, and is the last to.
+    on_screen = yfm.cards.on_screen,
 }
 local screens = {mods = ui.include("mods.lua")(app), cards = ui.include("cards.lua")(app)}
 local screen = "mods"
@@ -41,6 +44,14 @@ local function leave(discard)
     else
         ui.close()
     end
+end
+
+-- The card the first mod opened starts on: the one the game showed, then none.
+local start_card = app.on_screen
+function app.start_card()
+    local card = start_card
+    start_card = nil
+    return card
 end
 
 local function bar(width)

@@ -3,8 +3,10 @@
 #include "paths.h"
 #include "platform.h"
 #include "pc/cards/cards.h"
+#include "pc/cards/cards_on_screen.h"
 #include "pc/compat/fs.h"
 #include "pc/compat/posix.h" /* fsync, and a rename() that replaces, on Windows too */
+#include "pc/debug/log.h"
 #include "pc/debug/recorder.h"
 #include "pc/mods/json.h"
 #include "pc/mods/json_write.h"
@@ -382,6 +384,14 @@ int EditorData_Install(lua_State *L)
     luaL_newlib(L, cards);
     lua_pushinteger(L, CARD_COUNT);
     lua_setfield(L, -2, "count");
+    /* Read once, as the editor opens: the screen behind it changes no more while it is up. */
+    {
+        int on_screen = Cards_OnScreen();
+        LOG(LOG_MODS, "editor: card on screen %d", on_screen);
+        if (on_screen > 0) lua_pushinteger(L, on_screen);
+        else lua_pushnil(L);
+        lua_setfield(L, -2, "on_screen");
+    }
     lua_setfield(L, -2, "cards");
     luaL_newlib(L, project);
     lua_setfield(L, -2, "project");

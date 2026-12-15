@@ -11,6 +11,7 @@ local played = {}       -- every yfm.project.play call's folder
 local save_fails = false
 local mods = {}         -- what yfm.project.list gives
 local manifests = {}    -- what yfm.project.read gives, by folder
+local on_screen = nil   -- the card the game shows, yfm.cards.on_screen
 
 local ui = {unit = 1, touch = 0}
 function ui.text_width(text) return 8 * (utf8.len(text) or 0) end
@@ -20,7 +21,7 @@ function ui.text(x, middle, text) texts[#texts + 1] = {x = x, middle = middle, t
 function ui.close() closed = true end
 function ui.include(name) return dofile(folder .. name) end
 
-local cards = {count = 30}
+local cards = {count = 30, on_screen = nil}
 function cards.disc(id)
     return {id = id, name = id == 7 and "Kuriboh" or "Card " .. id, attack = 1000, defense = 500,
             level = 4, type = 3, attribute = 1, star1 = 1, star2 = 2}
@@ -50,6 +51,7 @@ yfm = {ui = ui, cards = cards, project = project}
 local function start(options)
     texts, closed, saved, played, save_fails = {}, false, {}, {}, false
     mods, manifests = {}, {}
+    cards.on_screen = options and options.on_screen or nil
     if options then
         mods = options.mods or {}
         manifests = options.manifests or {}
@@ -295,6 +297,41 @@ check("8b. values no card can have are left alone and do not stop the editor", f
     press("Save")
     local fields = saved[1].cards[2]
     assert(fields.attack == 1200 and fields.level == 3 and not fields.type and not fields.stars and not fields.name)
+end)
+
+check("8c. the first mod opened starts on the card the game shows, and says so", function()
+    start({on_screen = 7})
+    create_mod("My Mod 2!")
+    assert(has("Kuriboh is on the screen: open or name a mod to change it."), "the bar says which card")
+    assert(after("Name") == "Kuriboh", "and it is the card shown")
+    press("Back")
+    create_mod("Again!")
+    assert(not has("Kuriboh is on the screen: open or name a mod to change it."), "only the first mod")
+    assert(after("Name") == "Card 1", "the second starts at card 1")
+end)
+
+check("8d. with no card on the screen, or one the disc lacks, card 1", function()
+    start()
+    create_mod("My Mod 2!")
+    assert(after("Name") == "Card 1", "card 1")
+    start({on_screen = 99})
+    create_mod("My Mod 2!")
+    assert(after("Name") == "Card 1", "a card the disc lacks is card 1")
+end)
+
+check("8e. a card the disc lacks is not named, and nothing is asked of it", function()
+    -- yfm.cards.disc gives nothing past the disc's cards: a mod's card is not a row here.
+    local disc = cards.disc
+    cards.disc = function(id) return id <= cards.count and disc(id) or nil end
+    start({on_screen = 7})
+    create_mod("My Mod 2!")
+    assert(has("Kuriboh is on the screen: open or name a mod to change it."), "a disc card is named")
+    press("Back")
+    start({on_screen = 31})   -- one past the 30 the test's yfm.cards.count has
+    create_mod("My Mod 2!")
+    assert(after("Name") == "Card 1", "a card the disc lacks leaves card 1")
+    assert(not has("Card 31 is on the screen: open or name a mod to change it."), "and is not named")
+    cards.disc = disc
 end)
 
 check("9. request_close is true with nothing unsaved and false otherwise", function()

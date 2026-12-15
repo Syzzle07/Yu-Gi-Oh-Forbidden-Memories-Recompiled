@@ -6,6 +6,8 @@
  *   yfm.cards.count                 the disc's cards: 722
  *   yfm.cards.disc(id)              {id, name, attack, defense, level, type, attribute, star1, star2} as the disc has
  *                                   it, whatever mods this run has; types, attributes and stars are numbers
+ *   yfm.cards.on_screen             the card the game shows as the editor opens (1 to 722, a mod's card by its
+ *                                   base), or nil for none (cards_on_screen.h)
  *   yfm.project.list()              the mods in the player's own mods folder: {{id =, name =, folder =}, ...}
  *   yfm.project.id_used(id)         whether a mod of this run, the player's or the game's own, has that id
  *   yfm.project.read(folder)        a mod's mod.json as tables and values, or nil and why
