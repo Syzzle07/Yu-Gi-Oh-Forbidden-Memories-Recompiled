@@ -327,8 +327,11 @@ local function fusion_tests()
     assert(row.a == 1 and row.b == 2 and row.result == 3 and not row.mod, "a disc row: its cards and what it makes")
     assert(p:fusion_name(1) == "Blue-eyes White Dragon", "a card by its name")
 
-    -- A mod's rule over the disc's: the same pair, what it makes now; another is forbidden.
-    local q = fused({fusions = {{with = {2, 1}, result = 5}, {with = {"kuriboh", 4}, result = false}}})
+    -- A mod's rule over the disc's: the same pair, what it makes now; another is forbidden (a null
+    -- result: a false is a boolean, which the game drops, tested below). A null reaches Lua as false,
+    -- its name kept in the rule's metatable (editor_data.c push_json), as the test makes it by hand.
+    local null_rule = setmetatable({with = {"kuriboh", 4}, result = false}, {__null = {result = true}})
+    local q = fused({fusions = {{with = {2, 1}, result = 5}, null_rule}})
     local changed = row_of(q, 1, 2)
     assert(changed and changed.result == 5 and changed.mod, "the mod's rule takes the disc's pair, either order")
     assert(q:fusion_changed(1, 2), "and the row says so")
@@ -343,7 +346,7 @@ local function fusion_tests()
 
     -- A null result in the file is the forbid the game reads (tables.c read_fusion: no "result"
     -- at all is a rule it drops, a null one is the forbid). Read as one, it is not written again.
-    local qn = fused({fusions = {{with = {1, 2}, result = false}}})
+    local qn = fused({fusions = {setmetatable({with = {1, 2}, result = false}, {__null = {result = true}})}})
     local forbidden_disc = row_of(qn, 1, 2)
     assert(forbidden_disc and forbidden_disc.result == nil and forbidden_disc.mod,
            "a null result forbids the disc's pair")
@@ -428,15 +431,32 @@ local function fusion_tests()
     assert(not back:unsaved(), "and nothing is left unsaved")
     assert(#back:fusion_edits() == 0, "nor written again")
 
+    -- A "result": false is a JSON boolean, not a null: the game's card() fails on it, so read_fusion
+    -- drops the rule (tables.c: "result" is a card, or null to forbid), and the disc's answer stands.
+    local boolean = fused({fusions = {{with = {1, 2}, result = false}}})
+    local boolean_pair = row_of(boolean, 1, 2)
+    assert(boolean_pair and boolean_pair.result == 3 and not boolean_pair.mod,
+           "a false result is a rule the game drops: the disc's pair")
+    assert(#boolean:fusion_edits() == 0, "and nothing is written for it")
+
     -- The last rule of a pair is the one the game reads (tables.c read_fusion, rules in order): the
-    -- file makes 1+2 = 5 and then forbids it. The screen at 5 is what the game has, so nothing is
-    -- written; a reader that stopped at the first rule (5) would skip it and leave the forbid.
-    local last = fused({fusions = {{with = {1, 2}, result = 5}, {with = {1, 2}, result = false}}})
+    -- file makes 1+2 = 5 and then forbids it (a null). The screen at 5 is what the game has, so nothing
+    -- is written; a reader that stopped at the first rule (5) would skip it and leave the forbid.
+    local null_result = setmetatable({with = {1, 2}, result = false}, {__null = {result = true}})
+    local last = fused({fusions = {{with = {1, 2}, result = 5}, null_result}})
     last:set_fusion(1, 2, 5)
     assert(row_of(last, 1, 2).result == 5, "the file's last rule for the pair forbids it; the screen makes it 5")
     local last_edits = last:fusion_edits()
     assert(#last_edits == 1 and last_edits[1].with[1] == 1 and last_edits[1].with[2] == 2 and last_edits[1].result == 5,
            "the screen at 5 over the file's forbid: the 5 is written, once")
+
+    -- A pair's key is its two card ids: with card mods (ids past 1023), (1, 1030) and (2, 6) are two pairs, not
+    -- one (they would share 1 * 1024 + 1030 = 2 * 1024 + 6).
+    local many = {count = 1100, disc = function(id) return {name = "Card " .. id} end,
+                  fusions = function() return {{1, 1030, 7}, {2, 6, 8}} end}
+    local big = Project.new(many, Names, "mods/x", "x")
+    assert(#big:fusion_rows() == 2, "two pairs of a card mod's ids are two rows: " .. #big:fusion_rows())
+    assert(big:disc_result(1, 1030) == 7 and big:disc_result(2, 6) == 8, "each keeps its own result")
 end
 
 -- --- decks ----------------------------------------------------------------
@@ -468,9 +488,9 @@ local function decks_tests()
     local short = pooled({decks = {Teana = {fixed = true, [3] = 39}}})
     assert(short:fixed_why(2) == "it is 39 cards, not 40", "a fixed deck of 39 cards is not used")
     assert(not short:deck_read_only(2), "so the deck is the weighted pool")
-    -- read_deck_entry then read_pool: the entry's cards apply over the disc's deck, "fixed" skipped.
-    assert(same(short:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, {[3] = 39}, false, true)),
-           "the entry's cards over the disc's deck, as the game deals them")
+    -- read_fixed_deck returns before read_pool is called (tables.c read_deck_entry): the entry is left out
+    -- whole, its cards too, and the deck stays the disc's.
+    assert(same(short:pool(2, "deck"), DISC_POOLS[2].deck), "and its cards are not applied: the disc's deck")
     local quoted = pooled({decks = {Teana = {fixed = "true", [3] = 40}}})
     assert(quoted:fixed_why(2) == "\"fixed\" is not true", "a \"fixed\" in quotes is not used either")
     -- The game drops the whole entry, its cards too (tables.c read_deck_entry): the deck stays the disc's.
@@ -512,16 +532,27 @@ local function decks_tests()
     assert(not off:deck_read_only(2), "so the weighted pool is shown")
     assert(same(off:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, {[4] = 512}, false, true)),
            "the entry's card applied over the disc's deck, as the game applies it")
-    -- An invalid fixed deck (39 cards) is no fixed deck either: the entry is still a weighted pool to the game.
+    -- An invalid fixed deck (39 cards) is no fixed deck: read_fixed_deck returns before read_pool, so the
+    -- whole entry is left out and the deck stays the disc's.
     local forty = {fixed = true}
     for card = 1, 10 do forty[card] = 4 end
     forty[1] = 3   -- 39
     local invalid = pooled({decks = {Teana = forty}})
     assert(invalid:fixed_why(2) == "it is 39 cards, not 40", "39 cards is no fixed deck")
-    local invalid_listed = {}
-    for card, copies in pairs(forty) do if math.type(card) == "integer" then invalid_listed[card] = copies end end
-    assert(same(invalid:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, invalid_listed, false, true)),
-           "and its cards are the weighted pool the game deals")
+    assert(same(invalid:pool(2, "deck"), DISC_POOLS[2].deck), "and the entry is left out whole: the disc's deck")
+
+    -- The game keeps the latest fixed deck it read: a later weighted entry of the same duelist does
+    -- not unset it (Tables_FixedDeck), so the fixed deck is what it deals, and the screen shows it.
+    local then_weighted = pooled({decks = {all = {fixed = true, [3] = 40}, Teana = {[4] = 512}}})
+    assert(then_weighted:fixed_used(2), "a weighted entry after a fixed one does not unset it")
+    assert(then_weighted:pool(2, "deck")[3] == 40 and then_weighted:pool(2, "deck")[4] == nil,
+           "so the fixed deck is shown, not the weighted pool")
+
+    -- A fixed deck whose total is not 40 is no deck to the game, and the entry is left out whole:
+    -- a later one does not unset an earlier fixed deck either.
+    local then_short = pooled({decks = {all = {fixed = true, [3] = 40}, Teana = {fixed = true, [4] = 39}}})
+    assert(then_short:fixed_used(2) and then_short:pool(2, "deck")[3] == 40,
+           "a 39-card fixed deck after a 40-card one leaves the 40-card one")
 
     -- An edit leaving fewer than 14 cards is refused whole by the game: the screen warns, and the pool stays
     -- as it was.
