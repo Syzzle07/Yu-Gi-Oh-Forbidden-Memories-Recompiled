@@ -201,13 +201,15 @@ int main(int argc, char **argv)
     mkdir(null_folder, 0777);
     mkdir(deck_folder, 0777);
 
-    /* The Fusions tab's file: a forbidden pair, as it writes it (result: null), and a pair the
-     * file makes 5, which the disc makes 3 too. */
+    /* The Fusions tab's file: a forbidden pair, as it writes it (result: null), a pair the
+     * file makes 5, which the disc makes 3 too, and one whose result is false, which the game
+     * drops (tables.c read_fusion: card() fails on a boolean), so the disc's 5 stands. */
     write_file(fusion_path,
                "{\n"
                "    \"id\": \"fusion-mod\",\n"
                "    \"name\": \"Fusion\",\n"
-               "    \"fusions\": [{\"with\": [1, 2], \"result\": null}, {\"with\": [2, 4], \"result\": 5}]\n"
+               "    \"fusions\": [{\"with\": [1, 2], \"result\": null}, {\"with\": [2, 4], \"result\": 5},"
+               " {\"with\": [2, 4], \"result\": false}]\n"
                "}\n");
 
     /* Decks entries the game leaves out whole: a "fixed" that is null, and one in quotes

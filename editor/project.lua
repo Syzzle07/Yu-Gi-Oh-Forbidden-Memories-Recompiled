@@ -23,6 +23,13 @@ local POOL_SPELLINGS = {
 -- A name the game would show: text that is not UTF-8 it leaves out.
 local function is_text(value) return type(value) == "string" and value ~= "" and utf8.len(value) ~= nil end
 
+-- Whether `table_[name]` was a JSON null in the file: it reaches Lua as false, as JSON false does, and the file's
+-- metatable keeps the nulls' names (`__null`, editor_data.c push_json). A table made by a script has none.
+local function is_null(table_, name)
+    local meta = getmetatable(table_)
+    return type(meta) == "table" and type(meta.__null) == "table" and meta.__null[name] == true
+end
+
 -- "Blue-Eyes" is "blueeyes": names are compared as the game compares them, by their letters and digits.
 local function letters(text)
     return (text:lower():gsub("[%p%s]", ""))
@@ -51,7 +58,7 @@ function Project.new(game, names, folder, name, manifest, pools)
     local self = setmetatable({game = game, names = names, folder = folder, name = name, touched = {}, written = {}, entries = {},
                                changed = {}, disc_cards = {}, by_name = nil, is_new = manifest == nil,
                                pools = pools, disc_pools = {}, drop_pools = {}, drop_written = {}, file_edits = {}, fixed = {},
-                               fixed_cards = {}, fixed_entry = {},
+                               fixed_cards = {}, fixed_entry = {}, fixed_used_entry = {},
                                fusion_file = {}, fusion_screen = {}, fusion_written = {}, fusion_unread = {}}, Project)
     if manifest then
         self.name = is_text(manifest.name) and manifest.name or name
@@ -261,8 +268,13 @@ function Project:fixed_why(opponent)
     return entry and self:fixed_why_of(entry) or nil
 end
 
+-- The fixed deck the game deals, if any: the latest fixed entry of the duelist that read_fixed_deck
+-- keeps (40 cards, "fixed" true). A later fixed entry of under 40 cards is left out whole, and does
+-- not unset it; the weighted entries of the duelist wait under it (Tables_FixedDeck).
+function Project:fixed_kept(opponent) return self.fixed_used_entry[opponent] end
+
 -- Whether a fixed deck is used by the game: the pool is then only shown (a deck fixed is no weighted one).
-function Project:fixed_used(opponent) return self.fixed[opponent] == true and self:fixed_why(opponent) == nil end
+function Project:fixed_used(opponent) return self:fixed_kept(opponent) ~= nil end
 
 -- Whether the pool is one the screen only shows: a fixed deck the game uses.
 function Project:pool_read_only(opponent, pool) return pool == "deck" and self:fixed_used(opponent) end
@@ -417,9 +429,9 @@ end
 -- read once, kept by pair in `fusion_disc_at`, and the table and the rules to write are worked
 -- out once per change (`fusion_cache`, `fusion_edit_cache`).
 
--- A pair's key: a number, (a * 1024 + b), so that the thousands of rows are kept in one table
--- with no text made for each (a string key is a hash and an allocation every lookup).
-local function pair_key(a, b) return (a < b and a or b) * 1024 + (a < b and b or a) end
+-- A pair's key: the two card ids, the smaller first, as text "a:b". The game's card ids go to CARD_ID_LIMIT
+-- (0x7FFF, notes/more-cards.md), so no packing into one number is collision-free for them all.
+local function pair_key(a, b) return (a < b and a or b) .. ":" .. (a < b and b or a) end
 
 -- A rule to write, read back as one of the file's: {a, b, result}, {remove = C}.
 local function as_read(rule)
@@ -447,15 +459,17 @@ function Project:read_fusion(rule)
     end
     if type(rule.with) ~= "table" or #rule.with ~= 2 then return nil end
     -- Read as the game reads it (src/pc/cards/tables.c read_fusion): a rule with
-    -- no "result" member at all is one it notes and drops, so the disc's answer
-    -- stands; "result": null (or 0) is the one that forbids the pair.
+    -- no "result" member at all, or one that is not a card (a boolean), is one
+    -- it notes and drops, so the disc's answer stands; "result": null (or 0) is
+    -- the one that forbids the pair.
     local a, b = self:number_of(rule.with[1]), self:number_of(rule.with[2])
     if not a or not b then return nil end
     local result = rule.result
-    if result == nil then
+    if result == nil or (result == false and not is_null(rule, "result")) then
         -- Not a rule the game keeps either: the pair's last rule the editor can read stays its answer.
         return nil
-    elseif result == false or result == 0 then
+    elseif is_null(rule, "result") or result == 0 then
+        -- A null (or a 0) is the forbid.
         result = nil
     else
         result = self:number_of(result)
@@ -914,13 +928,6 @@ function Project:names_in_order(table_)
     return names
 end
 
--- Whether `table_[name]` was a JSON null in the file: it reaches Lua as false, as JSON false does, and the file's
--- metatable keeps the nulls' names (`__null`, editor_data.c push_json). A table made by a script has none.
-local function is_null(table_, name)
-    local meta = getmetatable(table_)
-    return type(meta) == "table" and type(meta.__null) == "table" and meta.__null[name] == true
-end
-
 -- Whether a "fixed" member is one the game reads: true, false or a number (tables.c read_deck_entry). One it is
 -- not (a null, a text) drops the whole entry, its cards too, so the editor applies nothing of it either.
 function Project:fixed_read(entry)
@@ -952,10 +959,18 @@ function Project:read_decks(decks)
                     -- read-only, when the game uses it, and says why not when it does not).
                     self.fixed[opponent] = true
                     self.fixed_entry[opponent] = entry
-                    self.fixed_cards[opponent] = self:fixed_deck(entry)
-                    -- The weighted entry of the same duelist, as the game reads it when the fixed one is not used.
-                    local edit = self:read_pool(opponent, "deck", entry)
-                    if edit then self:apply_drop(opponent, "deck", edit) else self:edits(opponent).deck = nil end
+                    if self:fixed_why_of(entry) == nil then
+                        self.fixed_used_entry[opponent] = entry
+                        self.fixed_cards[opponent] = self:fixed_deck(entry)
+                        -- read_deck_entry reads the fixed deck instead of its pool: nothing of the entry is weights.
+                    elseif entry.fixed == true or (math.type(entry.fixed) == "integer" and entry.fixed ~= 0) then
+                        -- read_fixed_deck left it out (not 40 cards): the whole entry has no effect, and the fixed
+                        -- deck read before it stays the game's (Tables_FixedDeck keeps the latest).
+                    else
+                        -- "fixed": false (or 0): read_deck_entry reads the entry as a weighted pool.
+                        local edit = self:read_pool(opponent, "deck", entry)
+                        if edit then self:apply_drop(opponent, "deck", edit) end
+                    end
                 else
                     local edit = self:read_pool(opponent, "deck", entry)
                     if edit then self:apply_drop(opponent, "deck", edit) end
