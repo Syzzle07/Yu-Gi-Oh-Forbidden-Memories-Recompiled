@@ -115,6 +115,13 @@ local function without_zeros(pool)
     return out
 end
 
+-- A pool scaled to 2048, as the game scales one after an edit that listed cards: nil when it has nothing to scale.
+function Pools.scaled(pool)
+    local weights = copy(pool)
+    if not scale(weights, keys(weights), Pools.TOTAL) then return nil end
+    return without_zeros(weights)
+end
+
 -- The shortest edit (listed weights, replace) that turns the retail pool into the edited one in the port, or
 -- nil when they are the same. Changed cards alone do it when the edited pool adds up to 2048; if that does
 -- not come out exact, the whole pool is written with "replace".

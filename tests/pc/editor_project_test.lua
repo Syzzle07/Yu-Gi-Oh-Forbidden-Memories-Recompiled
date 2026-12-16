@@ -146,14 +146,18 @@ end
 
 -- --- drops ----------------------------------------------------------------
 
+-- The disc's decks have the 16 cards a deck test needs to stay over the game's 14, but Jono's has 10 only.
+local RETAIL_DECK = {}
+for card = 1, 16 do RETAIL_DECK[card] = 128 end
 local DISC_POOLS = {
-    [1] = {pow = {[1] = 1000, [2] = 1048}, bcd = {[2] = 2048}, tec = {[3] = 2048}},
-    [2] = {pow = {[4] = 2048}, bcd = {[5] = 1024, [6] = 1024}, tec = {[5] = 1024, [6] = 1024}},
-    [3] = {pow = {[1] = 2048}, bcd = {[1] = 2048}, tec = {[1] = 2048}},
+    [1] = {pow = {[1] = 1000, [2] = 1048}, bcd = {[2] = 2048}, tec = {[3] = 2048}, deck = RETAIL_DECK},
+    [2] = {pow = {[4] = 2048}, bcd = {[5] = 1024, [6] = 1024}, tec = {[5] = 1024, [6] = 1024}, deck = RETAIL_DECK},
+    [3] = {pow = {[1] = 2048}, bcd = {[1] = 2048}, tec = {[1] = 2048}, deck = {[1] = 204, [2] = 204, [3] = 204,
+        [4] = 204, [5] = 204, [6] = 204, [7] = 204, [8] = 204, [9] = 204, [10] = 208}},
 }
 local disc_reads = 0
 local pools = pools_path and {count = 3, names = {[1] = "Simon Muran", [2] = "Teana", [3] = "Jono"},
-    apply = Pools.apply, edit_for = Pools.edit_for, same = Pools.same,
+    apply = Pools.apply, edit_for = Pools.edit_for, same = Pools.same, scaled = Pools.scaled,
     disc = function(opponent, pool)
         disc_reads = disc_reads + 1
         return (DISC_POOLS[opponent] or {})[pool]
@@ -189,6 +193,56 @@ local function drops_tests()
            "a pool read by name, its card by number, made as the port makes it")
     assert(not q:pool_changed(1, "bcd"), "what the editor cannot read is not shown")
 
+    -- A weight past 16 bits is what the game keeps: 65535 (tables.c read_pool, 0xFFFF), then scaled as it does.
+    local big = pooled({drops = {["SIMON MURAN"] = {pow = {[1] = 70000, [2] = 30000}}}})
+    local capped_pool = Pools.apply(p:disc_pool(1, "pow"), {[1] = 65535, [2] = 30000}, false, false)
+    assert(Pools.same(big:pool(1, "pow"), capped_pool), "a weight of 70000 is the 65535 the game keeps")
+    assert(not Pools.same(big:pool(1, "pow"), Pools.apply(p:disc_pool(1, "pow"), {[1] = 70000, [2] = 30000}, false, false)),
+           "not the number as it is written")
+
+    -- A written pool padded to 2048 keeps the game's 16 bits (tables.c read_pool, 0xFFFF): a weight past that
+    -- would be read smaller, and the pool would not deal what was shown. 203 adds up to 203, padded by 10.
+    local padded = p:padded({[1] = 200, [2] = 2, [3] = 1})
+    assert(padded[2] >= 20 and padded[3] >= 10, "the small weights padded: 203 is 2048 in 10.09...")
+    assert(padded[1] >= 2000, "and 200 by it: 2000 at least")
+    -- The cap is a guard: a weight is no more than the pool's total, so a padded one is never past 2048 (below).
+    local small = {}
+    for card = 1, 3 do small[card] = card * 100 end
+    local small_padded, sum = p:padded(small), 0
+    for card, weight in pairs(small_padded) do
+        sum = sum + weight
+        assert(weight <= 65535, "a padded weight is in the game's 16 bits")
+    end
+    assert(sum <= 2048, "and the padded pool is at most what the game scales to")
+
+    -- The loader applies every entry in turn, in the file's order (tables.c read_pool_table, Json_At): "all" is no
+    -- earlier than a named entry written before it. yfm.project.read gives that order in the table's metatable
+    -- (editor_data.c push_json), as Lua's table does not keep it.
+    local in_file_order = setmetatable(
+        {["SIMON MURAN"] = {pow = {replace = true, [1] = 2048}}, all = {pow = {[2] = 512}}},
+        {__order = {"SIMON MURAN", "all"}})
+    local ordered = pooled({drops = in_file_order})
+    -- The named entry first: card 1 alone at 2048; then "all" gives card 2 512, and card 1 the rest.
+    assert(ordered:pool(1, "pow")[2] == 512 and ordered:pool(1, "pow")[1] == 1536,
+           "the file's order, not \"all\" first")
+    local sorted = pooled({drops = {["SIMON MURAN"] = {pow = {replace = true, [1] = 2048}},
+                                    all = {pow = {[2] = 512}}}})
+    assert(sorted:pool(1, "pow")[2] == nil and sorted:pool(1, "pow")[1] == 2048,
+           "while a table without the file's order reads \"all\" first")
+    -- Within one opponent's object too: "pow" and "S/A-POW" are one pool, applied in the file's order
+    -- (tables.c read_pool_table reads each member in turn, the pool named by its spelling).
+    local spelled = setmetatable(
+        {["SIMON MURAN"] = setmetatable({["S/A-POW"] = {replace = true, [1] = 2048}, pow = {[2] = 512}},
+                                        {__order = {"S/A-POW", "pow"}})}, {__order = {"SIMON MURAN"}})
+    local in_order = pooled({drops = spelled})
+    -- "S/A-POW" first: card 1 alone at 2048; then "pow" gives card 2 512, and card 1 the rest.
+    assert(in_order:pool(1, "pow")[2] == 512 and in_order:pool(1, "pow")[1] == 1536,
+           "two spellings of one pool apply in the file's order")
+    local other_order = pooled({drops = {["SIMON MURAN"] = setmetatable(
+        {["S/A-POW"] = {replace = true, [1] = 2048}, pow = {[2] = 512}}, {__order = {"pow", "S/A-POW"}})}})
+    assert(other_order:pool(1, "pow")[2] == nil and other_order:pool(1, "pow")[1] == 2048,
+           "and the other way round when the file has them so")
+
     -- The loader applies every entry in turn: "all" to each opponent, then the others.
     local r = pooled({drops = {["SIMON MURAN"] = {pow = {["2"] = 100, replace = true}},
                                all = {pow = {[1] = 512}}, Teana = {bcd = {[4] = 1024}}}})
@@ -204,6 +258,39 @@ local function drops_tests()
     assert(writes[1][4][1] == nil, "a pool left as the file has it is not written again")
     assert(writes[1][4][2].pow == nil, "and another pool of the same opponent is not")
     assert(not q:unsaved(), "after a save nothing is unsaved")
+
+    -- The game applies the file's entries in turn ("all", then the named one: tables.c read_pool_table and
+    -- Tables_PoolFor), so what Save writes for a duelist must, applied after what comes before it, give
+    -- exactly what the screen showed.
+    local s = pooled({drops = {all = {pow = {replace = true, [1] = 2048}}, ["SIMON MURAN"] = {pow = {[2] = 300}}}})
+    s:set_weight(1, "pow", 3, 400)
+    local shown = {}
+    for card, weight in pairs(s:pool(1, "pow")) do shown[card] = weight end
+    local written
+    s:save(function(folder, name, cards, drops) written = drops return true end)
+    local again = pooled({drops = {all = {pow = {replace = true, [1] = 2048}}, ["SIMON MURAN"] = {pow = written[1].pow}}})
+    assert(same(again:pool(1, "pow"), shown), "the written entry gives what was shown, after \"all\"")
+
+    -- A card the disc lacks (a mod's card): the game may know it by name (tables.c read_pool, Cards_Named) and
+    -- this editor cannot, so it is kept, not dropped: Save writes it back as the file had it.
+    local kept = pooled({drops = {["SIMON MURAN"] = {pow = {["New Card"] = 100, [2] = 512}}}})
+    assert(kept:pool(1, "pow")[2] ~= nil and kept:pool(1, "pow")["New Card"] == nil,
+           "a card the disc lacks is not in the pool")
+    local kept_writes = {}
+    kept:set_weight(1, "pow", 2, 700)
+    kept:save(function(folder, name, cards, drops) kept_writes[#kept_writes + 1] = drops return true end)
+    assert(kept_writes[1][1] and kept_writes[1][1].pow, "the pool is written")
+    assert(kept_writes[1][1].pow["New Card"] == 100, "and the card the disc lacks with it")
+    -- Untouched, it writes nothing; put back as the disc has it, it is still kept.
+    local untouched = pooled({drops = {["SIMON MURAN"] = {pow = {["New Card"] = 100}}}})
+    local untouched_writes = {}
+    untouched:save(function(folder, name, cards, drops) untouched_writes[#untouched_writes + 1] = drops return true end)
+    assert(next(untouched_writes[1]) == nil, "a pool only of a card the disc lacks is not written again")
+    untouched = pooled({drops = {["SIMON MURAN"] = {pow = {["New Card"] = 100, [2] = 512}}}})
+    untouched:set_weight(1, "pow", 2, 0)
+    untouched:reset_pool(1, "pow")
+    untouched:save(function(folder, name, cards, drops) untouched_writes[#untouched_writes + 1] = drops return true end)
+    assert(untouched_writes[2][1].pow["New Card"] == 100, "as on the disc again, the card the disc lacks stays")
 end
 
 -- --- fusions --------------------------------------------------------------
@@ -316,7 +403,110 @@ local function fusion_tests()
     assert(#n:fusion_edits() == 0, "and Save writes nothing for it")
 end
 
+-- --- decks ----------------------------------------------------------------
+
+local function decks_tests()
+    local p = pooled({decks = {all = {[1] = 512}, ["SIMON MURAN"] = {[2] = 512, [1] = 0}}})
+    assert(p:pool(1, "deck")[2] == 512 and p:pool(1, "deck")[1] == nil,
+           "a decks entry: all scales every deck, then the named one's cards apply")
+    assert(p:pool(2, "deck")[1] == 512, "all reaches every opponent's deck")
+    assert(p:pool_changed(1, "deck") and p:deck_changed(1), "a deck change is shown")
+    assert(not p:pool_changed(1, "pow") and p:opponent_changed(1), "the opponent is marked changed by its deck")
+
+    -- A file-name table is not read: the deck stays the disc's, and nothing of it is written.
+    local f = pooled({decks = "my-decks.json"})
+    assert(not f:pool_changed(1, "deck") and not f:unsaved(), "a decks table given as a file is not read")
+
+    -- A fixed deck is not a weighted pool: it is kept as written and shown read-only, its own cards and copies.
+    local fixed = pooled({decks = {Teana = {fixed = true, [3] = 40}}})
+    assert(not fixed:unsaved(), "a fixed deck is left untouched")
+    assert(fixed:pool(2, "deck")[3] == 40 and next(fixed:pool(2, "deck"), 3) == nil,
+           "the fixed deck's own cards are shown, not the disc's")
+    assert(fixed:deck_read_only(2), "and its deck is read-only")
+    assert(not fixed:deck_read_only(1), "another opponent's is not")
+    fixed:set_weight(2, "deck", 1, 1)  -- what the screen does not offer, but a caller might
+    assert(not fixed:pool_changed(2, "deck"), "a fixed deck takes no weight")
+
+    -- A fixed deck the game does not use is no fixed deck to it: the weighted pool is what it deals, and the
+    -- screen says why the fixed one is not used (tables.c read_fixed_deck: 40 cards; read_deck_entry: "fixed" true).
+    local short = pooled({decks = {Teana = {fixed = true, [3] = 39}}})
+    assert(short:fixed_why(2) == "it is 39 cards, not 40", "a fixed deck of 39 cards is not used")
+    assert(not short:deck_read_only(2), "so the deck is the weighted pool")
+    -- read_deck_entry then read_pool: the entry's cards apply over the disc's deck, "fixed" skipped.
+    assert(same(short:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, {[3] = 39}, false, true)),
+           "the entry's cards over the disc's deck, as the game deals them")
+    local quoted = pooled({decks = {Teana = {fixed = "true", [3] = 40}}})
+    assert(quoted:fixed_why(2) == "\"fixed\" is not true", "a \"fixed\" in quotes is not used either")
+    assert(not quoted:deck_read_only(2) and same(quoted:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, {[3] = 40}, false, true)),
+           "the weighted pool then")
+    assert(fixed:fixed_why(2) == nil and fixed:fixed_used(2), "a fixed deck of 40 is used")
+    -- A card with no copies is not a card of the deck shown (tables.c read_fixed_deck skips it)...
+    local zero = pooled({decks = {Teana = {fixed = true, [3] = 40, [4] = 0}}})
+    assert(zero:pool(2, "deck")[3] == 40 and zero:pool(2, "deck")[4] == nil, "a card of 0 copies is not shown")
+    -- ...but the game counts it in the 40, so this deck is used (read_fixed_deck adds every count, a 0 too).
+    assert(zero:fixed_why(2) == nil and zero:deck_read_only(2), "and it is still the 40 the game uses")
+
+    -- "fixed": false is no fixed deck for the game: read_deck_entry scales it as a weighted pool like any other.
+    local off = pooled({decks = {Teana = {fixed = false, [4] = 512}}})
+    assert(off:fixed_why(2) == "\"fixed\" is not true", "a \"fixed\": false is not a fixed deck")
+    assert(not off:deck_read_only(2), "so the weighted pool is shown")
+    assert(same(off:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, {[4] = 512}, false, true)),
+           "the entry's card applied over the disc's deck, as the game applies it")
+    -- An invalid fixed deck (39 cards) is no fixed deck either: the entry is still a weighted pool to the game.
+    local forty = {fixed = true}
+    for card = 1, 10 do forty[card] = 4 end
+    forty[1] = 3   -- 39
+    local invalid = pooled({decks = {Teana = forty}})
+    assert(invalid:fixed_why(2) == "it is 39 cards, not 40", "39 cards is no fixed deck")
+    local invalid_listed = {}
+    for card, copies in pairs(forty) do if math.type(card) == "integer" then invalid_listed[card] = copies end end
+    assert(same(invalid:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, invalid_listed, false, true)),
+           "and its cards are the weighted pool the game deals")
+
+    -- An edit leaving fewer than 14 cards is refused whole by the game: the screen warns, and the pool stays
+    -- as it was.
+    local few = pooled({decks = {Jono = {[1] = 0}}})
+    assert(few:deck_warning(3), "a deck under 14 cards is warned of")
+    assert(#few:pool_cards(3, "deck") == 10, "the edit is refused whole: the deck stays as it was")
+    local many = pooled()
+    assert(#many:pool_cards(1, "deck") == 16 and not many:deck_warning(1), "16 cards are enough")
+    -- The game refuses an entry leaving under 14 cards: once one lists cards enough to reach 2048 (tables.c
+    -- apply, given >= POOL_TOTAL), the listed cards are the deck, and one card is not a deck.
+    local thin = pooled({decks = {all = {[1] = 2048}}})
+    assert(thin:deck_warning(1), "a deck the game would refuse is warned of")
+    assert(#thin:pool_cards(1, "deck") == 16, "and what it deals is the deck as it was")
+
+    -- What the file made of a deck is not written again; what the screen changes is, for that duelist only.
+    p:set_weight(1, "deck", 2, 1024)
+    assert(p:unsaved() and p:deck_changed(1), "a deck edited in the screen is unsaved")
+    local writes = {}
+    p:save(function(folder, name, cards, drops) writes[#writes + 1] = {folder, name, cards, drops} return true end)
+    assert(writes[1][4][1] and writes[1][4][1].deck, "the deck is written in the drops' third argument")
+    -- And it is the weight the screen shows: the game, applying it, deals that deck (not a scaled one).
+    local written = writes[1][4][1].deck
+    assert(written[2] == p:pool(1, "deck")[2], "the card's weight as shown: " .. tostring(written[2]))
+    assert(Pools.same(Pools.apply(DISC_POOLS[1].deck, written, written.replace == true, true), p:pool(1, "deck")),
+           "the written deck, as the game applies it, is the one shown")
+    assert(writes[1][4][2] == nil, "and a duelist changed nothing else is not written")
+    assert(not p:unsaved(), "after a save nothing is unsaved")
+
+    -- A deck whose file already has an entry that applied, like a drop's: the shown deck is written whole,
+    -- replace, so that the game, applying it after that entry, deals what was shown.
+    local earlier = {replace = true}
+    for card = 1, 14 do earlier[card] = 146 end   -- 14 cards the game scales to 2048
+    local after = pooled({decks = {all = earlier}})
+    assert(after:pool(1, "deck")[15] == nil, "the file's replace entry is the deck")
+    after:set_weight(1, "deck", 2, 512)
+    local after_shown = {}
+    for card, weight in pairs(after:pool(1, "deck")) do after_shown[card] = weight end
+    local after_writes = {}
+    after:save(function(folder, name, cards, drops) after_writes[#after_writes + 1] = drops return true end)
+    assert(after_writes[1][1].deck.replace == true, "a deck after an applied entry is written whole, replace")
+    local after_again = pooled({decks = {all = earlier, ["SIMON MURAN"] = after_writes[1][1].deck}})
+    assert(same(after_again:pool(1, "deck"), after_shown), "and deals what was shown")
+end
+
 for _, test in ipairs({test1, test2, test3, test4, test5, test6, test7, test8, test9}) do test() end
-if pools_path then drops_tests() end
+if pools_path then drops_tests() decks_tests() end
 if fusion_path then fusion_tests() end
 print("editor project: ok")

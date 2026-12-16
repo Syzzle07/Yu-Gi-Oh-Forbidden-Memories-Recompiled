@@ -27,6 +27,22 @@ each opens what the other saved.
   finds), and **Add fusion** sets the pair. **Take out** forbids the chosen pair, **As on the disc** puts it back as
   the disc has it; a pair taken out that the disc does not fuse leaves the list, and nothing is chosen any more.
 - **Save** writes the mod. **Play it** saves, turns the mod on and restarts the game with it.
+- **The decks**, under the Decks button: the same screen as the drops, with the deck alone (the pool the game deals an
+  opponent's 40 cards from). Its cards are shown by weight with their chance; a weight edit or **Add a card** writes
+  the opponent's `"decks"` entry. A deck of fewer than 14 different cards is warned of ("The game keeps the old deck
+  under 14 cards."): the game refuses such a pool whole and keeps the old deck, so the edit is not stopped, but it
+  changes nothing in play. A **fixed** deck (`{"fixed": true, "Kuriboh": 40}`, the whole 40 cards written down) and a
+  deck given as a file (`"decks": "my-decks.json"`) are shown read-only: the fixed deck's own cards and copies, with
+  "a fixed deck: edit it in mod.json" (a file's is not read at all). A fixed deck the game does not use (its copies
+  are not 40, or `"fixed"` is not true) is not shown as the deck: the weighted deck the game really deals is, with a
+  line saying why the fixed one is not used. Its entry is kept as written.
+- The entries of `"drops"` and `"decks"` are read in the file's order, as the game reads them (so an "all" entry
+  written after a duelist's applies after it), and so are the pools of one opponent's object (a "pow" and an
+  "S/A-POW" are one pool, applied one after the other). Lua's table does not keep that order: `yfm.project.read`
+  puts it in the table's metatable (`__order`, a list of the names, memory kept for the life of the table), and
+  `editor/project.lua` reads it.
+- **Save** can fail (the folder is not writable, the body refused): the bar says what happened ("Not saved: ...")
+  and the editor keeps the mod as it is, with the change still unsaved.
 - The game is paused while the editor is open. Escape (Back on a phone) goes back one step, and asks first when
   something is not saved.
 
@@ -77,7 +93,8 @@ Each step ends with the FM Editor still working and able to open what this one s
 3. **Drops**: the opponents' pools. The proof is our own `mods/drop-missing-cards`, made again with this editor alone.
    Done: Drops is a second screen, `editor/drops.lua` (`yfm.pools` in `editor_data.h`).
 4. **Fusions, equips, rituals and the opponents' decks**, then the duelists. Fusions is done
-   (`editor/fusions.lua`, below); equips, rituals and the decks are what is left.
+   (`editor/fusions.lua`, below), and so are the decks (`editor/drops.lua` with `kind = "decks"`: the deck is one pool,
+   weighted or fixed, shown and saved as the drops are); equips, rituals and the duelists are what is left.
 5. **New cards and pictures**.
 6. **The map**, edited on the map.
 7. **The desktop editor goes** once every screen of it has its place here. Its checks and its importer of modded discs
@@ -94,7 +111,7 @@ keys and the on-screen keyboard, and the game stands still behind it. Its screen
 | File | What it is |
 |---|---|
 | `editor/main.lua` | the functions the game calls, the bar at the top, the questions |
-| `editor/mods.lua`, `editor/cards.lua`, `editor/drops.lua`, `editor/fusions.lua` | the screens |
+| `editor/mods.lua`, `editor/cards.lua`, `editor/drops.lua`, `editor/fusions.lua` | the screens (Decks is `drops.lua` with `kind = "decks"`) |
 | `editor/project.lua` | one mod being edited: the disc's cards with its changes over them |
 | `editor/widgets.lua` | buttons, lists and text fields |
 | `editor/names.lua` | the disc's names of types, attributes and stars |
@@ -115,11 +132,17 @@ read or write another mod. They themselves can write one file, `mods/<folder>/mo
 
 - `pc_editor_widgets`, `pc_editor_project` and `pc_editor_screens` (which presses and types as a player does) run the Lua that needs no game (`tests/pc/lua_script_test.c`);
   `pc_json_write` and `pc_mod_project` check the file it writes; `pc_lua_runtime` the calls with arguments.
+- `pc_editor_save` is Save end to end: the real `editor/project.lua` reads a mod.json, a pool is changed, and the
+  save goes through the real C writer (`yfm.project.save`, `src/pc/platform/editor_data.c`) and `ModProject_Merge`.
 - In the game, a script of input (`MEMORIES_SDL_SCRIPT`, where `+300:` is 300 ms after the event before it, since a
-  paused game's frames stand still) opens the editor, makes a mod, changes a card, saves and restarts with it.
+  paused game's frames stand still) opens the editor, makes a mod, changes a card, saves and restarts with it. The
+  Decks screen was checked the same way: its edit of Simon Muran's deck was saved, and a duel then dealt him the
+  cards of the mod.json written (a weighted pool of 21 cards, Kuriboh 3 of them, against 20 without the mod).
 - The Fusions tab was proved end to end: the same script added Kuriboh (58) + Dark Hole (336) = Blue-eyes White Dragon
   (1) through the pickers and saved `"fusions": [{"with": [58, 336], "result": 1}]`; a duel with that mod, the two cards
   in hand, fused them into card 1 on the field, where without the mod the fusion made nothing.
 - Taking one out was proved too: the screen took out Jellyfish (71) + Yamatano Dragon Scroll (122), which the disc
   fuses into Spike Seadra (448), and saved `"fusions": [{"with": [71, 122], "result": null}]`; the duel with those two
   in hand and the mod on fused nothing (Yamatano Dragon Scroll stayed on the field), and without the mod made 448.
+- The bar draws its buttons from the right: with Back rightmost, the Save is the leftmost (298-403 at 640 wide). A
+  script of clicks that takes the rightmost for the Save presses Back instead, and the editor asks whether to save.

@@ -137,6 +137,25 @@ static unsigned total(const unsigned short *weights)
     return sum;
 }
 
+/* A "decks" table may be a file of the mod's: the same object read from it, and
+ * a fixed deck in it as in the manifest. */
+static void decks_from_file(const unsigned short *retail)
+{
+    char error[128];
+    JsonDocument *manifest = Json_Parse("{\"decks\": \"my-decks.json\"}", error, sizeof(error));
+    assert(manifest);
+    Tables_Clear();
+    Tables_AddFrom("a", "tests/pc/fixtures/decks-mod", Json_Root(manifest));
+    assert(Tables_PoolFor(15, TABLES_POOL_DECK, retail) != NULL);
+    assert(Tables_PoolFor(15, TABLES_POOL_DECK, retail)[10] == 300);
+    {
+        unsigned short deck[TABLES_DECK_SIZE];
+        assert(Tables_FixedDeck(2, deck) && deck[0] == 11 && deck[39] == 11);
+    }
+    Tables_Clear();
+    Json_Free(manifest);
+}
+
 /* Memory runs out while a mod's fusions are read, then a mod goes after they all were:
  * nothing of it stays, its {"remove": "all"} least of all, and the others are as they
  * were. */
@@ -888,5 +907,6 @@ int main(void)
     while (document_count) Json_Free(documents[--document_count]);
     puts("tables: ok");
     refused_fusions();
+    decks_from_file(retail);
     return 0;
 }

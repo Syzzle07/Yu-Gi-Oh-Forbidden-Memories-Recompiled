@@ -16,23 +16,26 @@ local app = {
     -- mod opened starts on it, and is the last to.
     on_screen = yfm.cards.on_screen,
 }
+local drops = ui.include("drops.lua")
 local screens = {
     mods = ui.include("mods.lua")(app),
     cards = ui.include("cards.lua")(app),
-    drops = ui.include("drops.lua")(app),
+    drops = drops(app),
+    decks = drops(app, "decks"),
     fusions = ui.include("fusions.lua")(app),
 }
 local screen = "mods"
 
--- The screens of a mod -- its cards, drops and fusions -- switched between in the bar.
-local TABS = {{name = "cards", title = "Cards"}, {name = "drops", title = "Drops"},
+-- The screens of a mod, its cards, drops, decks and fusions, switched between in the bar.
+local TABS = {{name = "cards", title = "Cards"}, {name = "drops", title = "Drops"}, {name = "decks", title = "Decks"},
               {name = "fusions", title = "Fusions"}}
 
 -- The pools the editor works with: the game's disc and names, the editor's own arithmetic (pools.lua).
 local Pools = ui.include("pools.lua")
 
 function app.pools()
-    local pools = {apply = Pools.apply, edit_for = Pools.edit_for, same = Pools.same, total = Pools.total}
+    local pools = {apply = Pools.apply, edit_for = Pools.edit_for, same = Pools.same, scaled = Pools.scaled,
+                   total = Pools.total}
     if yfm.pools then
         pools.names, pools.count, pools.disc = yfm.pools.names, yfm.pools.count, yfm.pools.disc
     else
@@ -47,10 +50,16 @@ function app.show(name)
     if screens[name].shown then screens[name].shown() end
 end
 
+-- Save writes through the game, which can refuse or fail: either way the bar says what happened,
+-- and the editor goes on with the mod as it was, never crashing.
 function app.save()
-    local ok, why = app.project:save(yfm.project.save)
-    app.message = ok and "Saved." or why
-    return ok
+    local ok, saved, why = pcall(app.project.save, app.project, yfm.project.save)
+    if not ok then
+        app.message = "Not saved: " .. tostring(saved)
+        return nil
+    end
+    app.message = saved and "Saved." or tostring(why)
+    return saved
 end
 
 -- Leaves the mod, or the editor from the list of mods. Asks first when something is not saved.
@@ -111,7 +120,7 @@ local function bar(width)
     end
 end
 
--- The mod's screens, its cards, drops and fusions: a row of their own under the bar, so the bar's message keeps its
+-- The mod's screens, its cards, drops, decks and fusions: a row of their own under the bar, so the bar's message keeps its
 -- width. The one shown looks chosen (its accent colour, its text as usual); pressing it does nothing. Returns the
 -- height it took.
 local function tabs(width, top)
