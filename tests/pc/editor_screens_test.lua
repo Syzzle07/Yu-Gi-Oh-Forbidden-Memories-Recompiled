@@ -36,6 +36,14 @@ local disc_pools = {
 local pools = {count = 2, names = {[1] = "Simon Muran", [2] = "Teana"}}
 function pools.disc(opponent, pool) return (disc_pools[opponent] or {})[pool] end
 
+-- The disc's fusion table, as yfm.cards.fusions gives it: rows {low, high, result}.
+local disc_fusions = {{1, 2, 3}, {1, 3, 4}, {2, 3, 4}, {7, 8, 9}}
+function cards.fusions(limit)
+    local out = {}
+    for i = 1, math.min(#disc_fusions, limit or #disc_fusions) do out[i] = disc_fusions[i] end
+    return out
+end
+
 local project = {}
 function project.list() return mods end
 function project.id_used() return false end
@@ -44,9 +52,9 @@ function project.read(name)
     if manifest then return manifest end
     return nil, "cannot read " .. name
 end
-function project.save(name, title, changed, drops)
+function project.save(name, title, changed, drops, fusions)
     if save_fails then return nil, "disk full" end
-    saved[#saved + 1] = {folder = name, name = title, cards = changed, drops = drops}
+    saved[#saved + 1] = {folder = name, name = title, cards = changed, drops = drops, fusions = fusions}
     return true
 end
 function project.play(name)
@@ -372,12 +380,75 @@ check("8f. the current tab looks chosen, and pressing it does nothing", function
     end
     tab("Cards", true)
     tab("Drops", false)
+    tab("Fusions", false)
     press("Cards")   -- the one shown: nothing happens
     assert(has("Search a name or number"), "still on the cards")
     press("Drops")
     tab("Drops", true)
     tab("Cards", false)
     assert(has("S/A-POW"), "the drops screen")
+    press("Fusions")
+    tab("Fusions", true)
+    tab("Drops", false)
+end)
+
+-- --- fusions --------------------------------------------------------------
+
+-- Picks a card in the picker the Fusions screen opens for one of a fusion's three.
+local function pick(which, id)
+    press(which)
+    press("A name or number")
+    type("card " .. id)
+    press(string.format("%03d  Card %d", id, id))
+end
+
+check("8g. a fusion of two cards that do not fuse is added through the screen and saved", function()
+    start()
+    create_mod("My Mod 2!")
+    press("Fusions")
+    assert(has("001  Card 1 + Card 2"), "the disc's fusions are listed")
+    pick("First card", 20)
+    pick("Second card", 21)
+    pick("Result card", 22)
+    press("Add fusion")
+    assert(has("020  Card 20 + Card 21"), "the new fusion is listed")
+    press("Save")
+    assert(#saved == 1, "saved once")
+    local rules = saved[1].fusions
+    assert(rules and #rules == 1, "one rule written")
+    assert(rules[1].with[1] == 20 and rules[1].with[2] == 21 and rules[1].result == 22, "the pair and its result")
+    assert(not saved[1].drops or next(saved[1].drops) == nil, "nothing else written")
+end)
+
+check("8i. taking out a mod-added pair lets go of it: the buttons act on nothing", function()
+    local colors = dofile(folder .. "widgets.lua").colors
+    start()
+    create_mod("My Mod 2!")
+    press("Fusions")
+    -- 20 + 21 is no disc fusion, so once taken out its row is gone from the list.
+    pick("First card", 20)
+    pick("Second card", 21)
+    pick("Result card", 22)
+    press("Add fusion")
+    assert(has("020  Card 20 + Card 21"), "the new fusion is listed")
+    press("020  Card 20 + Card 21")
+    press("Take out")
+    assert(not has("020  Card 20 + Card 21"), "the row is gone")
+    assert(button_of("Take out").color == colors.disabled, "Take out is off: nothing is chosen")
+    assert(button_of("As on the disc").color == colors.disabled, "As on the disc is off too")
+end)
+
+check("8h. the fusions screen draws whole at 960 and at 640", function()
+    for _, width in ipairs({960, 640}) do
+        start()
+        create_mod("My Mod 2!")
+        press("Fusions")
+        draw(width, 720)
+        for _, text in ipairs({"Cards", "Drops", "Fusions", "First card", "Second card", "Result card",
+                              "Add fusion", "Take out", "As on the disc", "Save", "001  Card 1 + Card 2"}) do
+            assert(has(text), width .. ": " .. text .. " is drawn whole")
+        end
+    end
 end)
 
 check("8d. with no card on the screen, or one the disc lacks, card 1", function()

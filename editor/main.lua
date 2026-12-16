@@ -20,11 +20,13 @@ local screens = {
     mods = ui.include("mods.lua")(app),
     cards = ui.include("cards.lua")(app),
     drops = ui.include("drops.lua")(app),
+    fusions = ui.include("fusions.lua")(app),
 }
 local screen = "mods"
 
--- The two screens of a mod, its cards and its drops, switched between in the bar.
-local TABS = {{name = "cards", title = "Cards"}, {name = "drops", title = "Drops"}}
+-- The screens of a mod -- its cards, drops and fusions -- switched between in the bar.
+local TABS = {{name = "cards", title = "Cards"}, {name = "drops", title = "Drops"},
+              {name = "fusions", title = "Fusions"}}
 
 -- The pools the editor works with: the game's disc and names, the editor's own arithmetic (pools.lua).
 local Pools = ui.include("pools.lua")
@@ -109,7 +111,7 @@ local function bar(width)
     end
 end
 
--- The mod's two screens, its cards and its drops: a row of their own under the bar, so the bar's message keeps its
+-- The mod's screens, its cards, drops and fusions: a row of their own under the bar, so the bar's message keeps its
 -- width. The one shown looks chosen (its accent colour, its text as usual); pressing it does nothing. Returns the
 -- height it took.
 local function tabs(width, top)

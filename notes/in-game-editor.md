@@ -20,12 +20,51 @@ each opens what the other saved.
   (S/A-POW, B/C/D or S/A-TEC) as the mod makes it, its cards by weight with their chance in percent of 2048. A card's
   weight is typed in the field, **Add a card** searches the disc's 722 for one, **Take out** removes the chosen card and
   **As on the disc** puts the pool back as the disc has it.
+- **The fusions**, under the Fusions button: the disc's fusion table with the mod's rules over it (this mod's:
+  another installed mod's rules are not shown, as on Drops), as one list (card A + card B, and what it makes,
+  "never" for a forbidden pair, "mod" for a pair the mod changed), with a search by card name or number. Above it,
+  a new rule: **First card**, **Second card** and **Result card** open a picker (a search and the disc's cards it
+  finds), and **Add fusion** sets the pair. **Take out** forbids the chosen pair, **As on the disc** puts it back as
+  the disc has it; a pair taken out that the disc does not fuse leaves the list, and nothing is chosen any more.
 - **Save** writes the mod. **Play it** saves, turns the mod on and restarts the game with it.
 - The game is paused while the editor is open. Escape (Back on a phone) goes back one step, and asks first when
   something is not saved.
 
-Saving changes only what this editor knows of a mod: those fields of its `"replace"` entries. Every other key, entry
-and file of the mod stays as it was. Comments in a `mod.json` written by hand are lost, as with the FM Editor.
+Saving changes only what this editor knows of a mod: those fields of its `"replace"` entries, the pools the Drops
+screen changed, and the fusion rules the Fusions screen changed. Every other key, entry and file of the mod stays as it
+was. Comments in a `mod.json` written by hand are lost, as with the FM Editor.
+
+## The Fusions tab
+
+What it does, and what it writes:
+
+- It shows the disc's fusion table (what the game answers a pair with) with the mod's `"fusions"` rules applied over
+  it, in the order the game applies them (`src/pc/cards/tables.c` `read_fusions`): `{"with": [A, B], "result": C}`
+  sets the pair (a `null` result forbids it), `{"remove": C}` takes every recipe of C away, `{"remove": "all"}` the
+  whole table.
+- A remove only takes the disc's answer away, as in the game: `Duel_CheckFusion` asks the mods' table first
+  (`Tables_Fusion`) and filters the disc's result only when no mod rule matched (`Tables_FilterFusion`,
+  `src/game/duel_scene.c`). So a pair a mod's own `{"with": ...}` sets keeps fusing under a `{"remove": C}` of its
+  result, and the screen shows it still fusing, marked "mod". The line above the list says what it shows: the disc's
+  fusions with this mod's rules, not another installed mod's (as on the Drops screen).
+- A `{"with": [A, B]}` with no `"result"` member is a rule the game notes and drops (`read_fusion`): the disc's
+  answer stands, the editor does not show it, and Save keeps it in the file exactly as it is -- it is never rewritten
+  as `"result": null`, which is what forbids the pair.
+- **Take out** on a disc pair writes `{"with": [A, B], "result": null}` for that pair (it forbids the pair, not the
+  result); **As on the disc** takes that rule back.
+- The disc's table is read as `Duel_CheckFusion` reads it (`src/pc/cards/disc_fusions.c`): a pair is kept under the
+  smaller card, and the first record naming it wins, even when that record's result is no card -- a later record is
+  never reached.
+- Save writes what the mod's table differs from the disc's by: the pairs whose result changed as
+  `{"with": [A, B], "result": C}` (or without a result, forbidden), and each result whose every recipe was taken away
+  as its own `{"remove": C}` (several are written, one per result). A rule of the file's that still fuses is kept as
+  it is, even under a remove of its result.
+- Kept untouched, as the file has them: `{"remove": "all"}` (the screen shows the mod's rows only, and does not write
+  it again), the `"setting"` entry, and the file-name tables the editor does not show (a rule naming a file the editor
+  cannot read stays in the file as it is).
+- Limits: `DISC_FUSION_LIST_MAX` (262144 rows, `src/pc/cards/disc_fusions.h`) is the most the disc's table can be;
+  the disc has 5297 rows. `yfm.cards.fusions` allocates for the rows the disc has, not for the limit. A rule the editor
+  cannot read (a card not on the disc, a malformed `"with"`) is left in the file and not shown.
 
 ## The plan
 
@@ -37,7 +76,8 @@ Each step ends with the FM Editor still working and able to open what this one s
    it opens and starts the first mod on it. A touch on the card itself, opening the editor from it, is what is left.
 3. **Drops**: the opponents' pools. The proof is our own `mods/drop-missing-cards`, made again with this editor alone.
    Done: Drops is a second screen, `editor/drops.lua` (`yfm.pools` in `editor_data.h`).
-4. **Fusions, equips, rituals and the opponents' decks**, then the duelists.
+4. **Fusions, equips, rituals and the opponents' decks**, then the duelists. Fusions is done
+   (`editor/fusions.lua`, below); equips, rituals and the decks are what is left.
 5. **New cards and pictures**.
 6. **The map**, edited on the map.
 7. **The desktop editor goes** once every screen of it has its place here. Its checks and its importer of modded discs
@@ -54,7 +94,7 @@ keys and the on-screen keyboard, and the game stands still behind it. Its screen
 | File | What it is |
 |---|---|
 | `editor/main.lua` | the functions the game calls, the bar at the top, the questions |
-| `editor/mods.lua`, `editor/cards.lua`, `editor/drops.lua` | the screens |
+| `editor/mods.lua`, `editor/cards.lua`, `editor/drops.lua`, `editor/fusions.lua` | the screens |
 | `editor/project.lua` | one mod being edited: the disc's cards with its changes over them |
 | `editor/widgets.lua` | buttons, lists and text fields |
 | `editor/names.lua` | the disc's names of types, attributes and stars |
@@ -77,3 +117,9 @@ read or write another mod. They themselves can write one file, `mods/<folder>/mo
   `pc_json_write` and `pc_mod_project` check the file it writes; `pc_lua_runtime` the calls with arguments.
 - In the game, a script of input (`MEMORIES_SDL_SCRIPT`, where `+300:` is 300 ms after the event before it, since a
   paused game's frames stand still) opens the editor, makes a mod, changes a card, saves and restarts with it.
+- The Fusions tab was proved end to end: the same script added Kuriboh (58) + Dark Hole (336) = Blue-eyes White Dragon
+  (1) through the pickers and saved `"fusions": [{"with": [58, 336], "result": 1}]`; a duel with that mod, the two cards
+  in hand, fused them into card 1 on the field, where without the mod the fusion made nothing.
+- Taking one out was proved too: the screen took out Jellyfish (71) + Yamatano Dragon Scroll (122), which the disc
+  fuses into Spike Seadra (448), and saved `"fusions": [{"with": [71, 122], "result": null}]`; the duel with those two
+  in hand and the mod on fused nothing (Yamatano Dragon Scroll stayed on the field), and without the mod made 448.

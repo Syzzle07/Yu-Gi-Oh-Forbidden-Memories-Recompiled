@@ -47,10 +47,26 @@ static long replace_number(const JsonValue *value, const ModProject *project)
     return -1;
 }
 
+/* A card a fusion rule names, as replace_number reads one, when it is a card: 1. */
+static int card_number(const JsonValue *value, const ModProject *project, int *card)
+{
+    long number = replace_number(value, project);
+    if (number < 1 || number > 722) return 0;
+    *card = (int)number;
+    return 1;
+}
+
 static void add_comma(JsonText *out, int *first)
 {
     if (!*first) JsonText_Add(out, ", ");
     *first = 0;
+}
+
+/* A value written as it is, with no name before it. */
+static void add_element(JsonText *out, int *first, const JsonValue *value)
+{
+    add_comma(out, first);
+    JsonText_Value(out, value, 0);
 }
 
 /* An empty object member. */
@@ -217,8 +233,7 @@ static void insert_new(Item *items, int *item_count, const ModProject *project, 
 /* --- the opponents' pools ("drops", "decks") ------------------------------- */
 
 enum { TABLE_DROPS, TABLE_DECKS, TABLE_COUNT };
-static const char *const table_names[TABLE_COUNT] = { "drops", "decks" };
-static const char *const pool_names[] = { "pow", "bcd", "tec", NULL };
+static const char *const table_names[TABLE_COUNT] = { "drops", "decks" };static const char *const pool_names[] = { "pow", "bcd", "tec", NULL };
 
 static int table_of(const char *key)
 {
@@ -446,6 +461,135 @@ static int add_table(JsonText *out, int *first, const char *key, const JsonValue
     return 1;
 }
 
+/* --- fusions --------------------------------------------------------------- */
+
+/* Whether a card written in a fusion rule is `card`: its number, the same in a
+ * string, or -- when the project names cards -- its name. */
+static int card_is(const JsonValue *value, int card, const ModProject *project)
+{
+    long number;
+    if (Json_TypeOf(value) == JSON_NUMBER) return Json_Number(value, -1) == card;
+    if (Json_TypeOf(value) != JSON_STRING) return 0;
+    number = Json_Number(value, -1);
+    if (number >= 0) return number == card;
+    return project->card_named && card > 0 && project->card_named(Json_String(value, "")) == card;
+}
+
+/* The two cards of a rule's "with", in ascending order: 0 when it names no pair
+ * the editor knows. */
+static int rule_pair(const JsonValue *rule, const ModProject *project, int *a, int *b)
+{
+    const JsonValue *with = Json_Member(rule, "with");
+    int first, second;
+    if (Json_Count(with) != 2) return 0;
+    if (!card_number(Json_At(with, 0), project, &first) || !card_number(Json_At(with, 1), project, &second))
+        return 0;
+    *a = first < second ? first : second;
+    *b = first < second ? second : first;
+    return 1;
+}
+
+/* The rule that makes a pair, if the editor set one. */
+static const ModProjectFusion *fusion_edit(const ModProject *project, int a, int b)
+{
+    int i;
+    for (i = 0; i < project->fusion_count; i++) {
+        const ModProjectFusion *edit = &project->fusions[i];
+        int low = edit->a < edit->b ? edit->a : edit->b, high = edit->a < edit->b ? edit->b : edit->a;
+        if (low == a && high == b) return edit;
+    }
+    return NULL;
+}
+
+static int fusion_edited(const ModProject *project)
+{
+    return project->fusion_count > 0 || project->fusion_removed_count > 0;
+}
+
+/* Whether a card a fusion rule names is one the editor removed, as tables.c
+ * reads a remove: `card`, or every rule (-1) for "remove": "all". */
+static int remove_is(const JsonValue *removed, int card, const ModProject *project)
+{
+    if (card < 0) {
+        /* "remove": "all", unless a card is named all (tables.c removes_all). */
+        return Json_TypeOf(removed) == JSON_STRING && strcmp(Json_String(removed, ""), "all") == 0 &&
+               !(project->card_named && project->card_named("all"));
+    }
+    return card_is(removed, card, project);
+}
+
+/* Whether an old rule stays: not one the editor changed. A remove takes the
+ * disc's answer away only -- the game asks the mods' table first and filters
+ * the disc's when no row matched (Tables_Fusion, Tables_FilterFusion) -- so a
+ * rule of the file's keeps fusing under a remove of its result, and stays. A
+ * rule it cannot read stays as it was, and a remove stays as written
+ * (add_fusions writes one only when the file has none). */
+static int rule_stays(const JsonValue *rule, const ModProject *project)
+{
+    int a, b;
+    if (Json_Member(rule, "remove")) return 1;
+    if (!rule_pair(rule, project, &a, &b)) return 1;
+    return !fusion_edit(project, a, b);
+}
+
+/* One rule the editor set, as the game reads it. */
+static void add_fusion_rule(JsonText *out, int *first, const ModProjectFusion *edit)
+{
+    int low = edit->a < edit->b ? edit->a : edit->b, high = edit->a < edit->b ? edit->b : edit->a;
+    add_comma(out, first);
+    JsonText_Add(out, "{\"with\": [");
+    JsonText_Number(out, low);
+    JsonText_Add(out, ", ");
+    JsonText_Number(out, high);
+    JsonText_Add(out, "], \"result\": ");
+    if (edit->result) JsonText_Number(out, edit->result);
+    else JsonText_Add(out, "null");
+    JsonText_Add(out, "}");
+}
+
+/* The "fusions" list: the old rules that stay, in place, then the editor's. 0 when
+ * there is nothing to write (no old list and no edit). */
+static int add_fusions(JsonText *out, int *first, const JsonValue *value, const ModProject *project)
+{
+    JsonText text = {0};
+    const JsonValue *rule;
+    int inner = 1, i;
+    /* A list the file has, or the editor's own when it has none. */
+    const JsonValue *rules = Json_TypeOf(value) == JSON_ARRAY ? value : NULL;
+    JsonText_Add(&text, "[");
+    for (rule = Json_At(rules, 0); rule; rule = Json_Next(rule)) {
+        if (rule_stays(rule, project) || !fusion_edited(project)) add_element(&text, &inner, rule);
+    }
+    for (i = 0; i < project->fusion_count; i++) add_fusion_rule(&text, &inner, &project->fusions[i]);
+    /* The results taken away, each as a remove the game reads (tables.c read_fusion).
+     * A result the file already has a remove for is not written twice. */
+    for (i = 0; i < project->fusion_removed_count; i++) {
+        int card = project->fusion_removed[i], had = 0;
+        for (rule = Json_At(rules, 0); rule && !had; rule = Json_Next(rule)) {
+            had = Json_Member(rule, "remove") && remove_is(Json_Member(rule, "remove"), card, project);
+        }
+        if (had) continue;
+        add_comma(&text, &inner);
+        if (card < 0) JsonText_Add(&text, "{\"remove\": \"all\"}");
+        else {
+            JsonText_Add(&text, "{\"remove\": ");
+            JsonText_Number(&text, card);
+            JsonText_Add(&text, "}");
+        }
+    }
+    JsonText_Add(&text, "]");
+    if (!value && inner) { /* nothing was there and nothing was edited */
+        JsonText_Free(&text);
+        return 0;
+    }
+    add_comma(out, first);
+    JsonText_String(out, "fusions");
+    JsonText_Add(out, ": ");
+    JsonText_Add(out, text.text ? text.text : "[]");
+    JsonText_Free(&text);
+    return 1;
+}
+
 /* The tables the editor changed that the file does not have. */
 static void add_missing_tables(JsonText *out, int *first, const ModProject *project, int *present,
                                JsonDocument *const *bodies)
@@ -468,7 +612,7 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
     char error[256], message[320];
     int count = project && project->count > 0 ? project->count : 0;
     int pool_count = project && project->pool_count > 0 ? project->pool_count : 0;
-    int entry_count = 0, item_count = 0, i, j, has_cards = 0, ok = 0, first, any_fields = 0;
+    int entry_count = 0, item_count = 0, i, j, has_cards = 0, ok = 0, first, any_fields = 0, fusions_present = 0;
     int tables_present[TABLE_COUNT] = { 0, 0 }, tables_exist[TABLE_COUNT] = { 0, 0 };
 
     if (!project || !out) return fail(why, why_size, "no project");
@@ -580,6 +724,23 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
                 JsonText_Add(&compact, ": ");
                 add_cards(&compact, items, item_count, entries, project, docs);
                 add_missing_tables(&compact, &first, project, tables_exist, bodies);
+            } else if (name && strcmp(name, "fusions") == 0 && !fusions_present && first_named(root, member)) {
+                /* The editor's fusion edits go here; a second "fusions" is kept as it is. */
+                fusions_present = 1;
+                if (Json_TypeOf(member) == JSON_STRING) {
+                    if (fusion_edited(project)) {
+                        snprintf(message, sizeof message, "mod.json: \"fusions\" names a file (%s)",
+                                 Json_String(member, ""));
+                        fail(why, why_size, message);
+                        goto done;
+                    }
+                    add_member(&compact, &first, name, member);
+                } else if (Json_TypeOf(member) != JSON_ARRAY) {
+                    fail(why, why_size, "mod.json: \"fusions\" is not a list");
+                    goto done;
+                } else {
+                    add_fusions(&compact, &first, member, project);
+                }
             } else if (name && strcmp(name, "name") == 0 && project->name) {
                 add_string_member(&compact, &first, "name", project->name);
             } else if (name && table_of(name) >= 0 && !tables_present[table_of(name)] &&
@@ -614,6 +775,9 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
         }
         /* A table that was not there goes after "cards" when there is one, else at the end. */
         if (!has_cards) add_missing_tables(&compact, &first, project, tables_exist, bodies);
+        /* And the fusions after them, whether or not the file has "cards": an editor-made mod's is [] and
+         * still leaves no place for them. */
+        if (fusion_edited(project) && !fusions_present) add_fusions(&compact, &first, NULL, project);
     } else {
         add_string_member(&compact, &first, "id", project->id ? project->id : "");
         add_string_member(&compact, &first, "name", project->name ? project->name : "");
@@ -625,6 +789,7 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
         for (i = 0; i < TABLE_COUNT; i++) {
             if (table_edited(project, i)) add_table(&compact, &first, table_names[i], NULL, i, project, bodies);
         }
+        if (fusion_edited(project)) add_fusions(&compact, &first, NULL, project);
     }
     JsonText_Add(&compact, "}");
     if (compact.failed) { fail(why, why_size, "out of memory"); goto done; }
