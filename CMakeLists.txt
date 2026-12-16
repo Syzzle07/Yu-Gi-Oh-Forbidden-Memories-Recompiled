@@ -811,7 +811,7 @@ if(BUILD_TESTING)
     add_test(NAME pc_editor_widgets COMMAND memories_lua_script_test tests/pc/editor_widgets_test.lua
         editor/widgets.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_project COMMAND memories_lua_script_test tests/pc/editor_project_test.lua
-        editor/project.lua editor/names.lua editor/pools.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        editor/project.lua editor/names.lua editor/pools.lua editor/fusions.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_screens COMMAND memories_lua_script_test tests/pc/editor_screens_test.lua editor/
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_pools COMMAND memories_lua_script_test tests/pc/editor_pools_test.lua editor/pools.lua
@@ -902,6 +902,13 @@ if(BUILD_TESTING)
     add_test(NAME pc_disc_failed_code COMMAND memories_disc_test failed-code)
     add_test(NAME pc_disc_models COMMAND memories_disc_test models)
     add_test(NAME pc_disc_bigger_models COMMAND memories_disc_test bigger-models)
+    # The disc's fusion table (src/pc/cards/disc_fusions.c), read from fixture bytes.
+    add_executable(memories_disc_fusions_test tests/pc/disc_fusions_test.c src/pc/cards/disc_fusions.c)
+    target_include_directories(memories_disc_fusions_test PRIVATE src)
+    if(NOT MSVC)
+        target_compile_options(memories_disc_fusions_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME pc_disc_fusions COMMAND memories_disc_fusions_test)
     # The test includes cards.c and relies on --gc-sections to drop the parts
     # that need the game and renderer. ELF linkers resolve symbols after GC;
     # the PE linker reports them before it, so this test is ELF-only.

@@ -4,6 +4,7 @@
 #include "platform.h"
 #include "pc/cards/cards.h"
 #include "pc/cards/cards_on_screen.h"
+#include "pc/cards/disc_fusions.h"
 #include "pc/cards/disc_pools.h"
 #include "pc/cards/tables.h"
 #include "pc/compat/fs.h"
@@ -26,6 +27,8 @@
 #define FOLDER_MAX 64
 #define MODS_LISTED 1000
 #define PATH_SIZE 1200
+/* The fusion rules one Save writes: a pair at most per card of the disc. */
+#define FUSION_EDITS_MAX DISC_FUSION_LIST_MAX
 
 /* --- yfm.cards --------------------------------------------------------- */
 
@@ -87,6 +90,35 @@ static int pools_disc(lua_State *L)
             lua_pushinteger(L, row[id - 1]);
             lua_rawseti(L, -2, id);
         }
+    }
+    return 1;
+}
+
+/* --- yfm.cards.fusions ------------------------------------------------- */
+
+/* The disc's fusion table: a list of {low, high, result}, `limit` rows at most (all when nil),
+ * as DiscFusions_List gives them. Empty when the disc cannot be read. The buffer is made for
+ * the rows the disc has, not for the limit: the most (DISC_FUSION_LIST_MAX rows) is 3 MB for
+ * the disc's few thousand. */
+static int fusions_disc(lua_State *L)
+{
+    lua_Integer limit = luaL_optinteger(L, 1, DISC_FUSION_LIST_MAX);
+    int have = DiscFusions_Count();
+    int max = limit < 0 ? 0 : limit > have ? have : (int)limit;
+    int *rows = max > 0 ? malloc((size_t)max * 3 * sizeof(*rows)) : NULL;
+    int count = 0;
+    lua_newtable(L);
+    if (rows) {
+        count = DiscFusions_List(rows, max);
+        for (int i = 0; i < count; i++) {
+            lua_createtable(L, 3, 0);
+            for (int j = 0; j < 3; j++) {
+                lua_pushinteger(L, rows[i * 3 + j]);
+                lua_rawseti(L, -2, j + 1);
+            }
+            lua_rawseti(L, -2, i + 1);
+        }
+        free(rows);
     }
     return 1;
 }
@@ -315,6 +347,54 @@ typedef struct SavePools {
 
 static const char *const drop_pools[] = {"pow", "bcd", "tec"};
 
+/* The fusion rules the script changed: {with = {A, B}, result = C or nil}, and the removes,
+ * one per result the table no longer makes. */
+typedef struct SaveFusions {
+    ModProjectFusion *edits;
+    int count, room;
+    int *removed; /* the results the screen took away, -1 for every rule */
+    int removed_count, removed_room;
+} SaveFusions;
+
+static int fusion_card(lua_State *L, int index, const char *what)
+{
+    lua_Integer id = lua_isinteger(L, index) ? lua_tointeger(L, index) : 0;
+    if (id < 1 || id > CARD_COUNT) return luaL_error(L, "%s is not a card: %s", what, luaL_tolstring(L, index, NULL));
+    return (int)id;
+}
+
+static int collect_fusions(lua_State *L)
+{
+    SaveFusions *fusions = lua_touserdata(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    for (lua_Integer i = 1; i <= (lua_Integer)lua_rawlen(L, 2); i++) {
+        lua_rawgeti(L, 2, i);
+        if (!lua_istable(L, -1)) return luaL_error(L, "a fusion rule is a table");
+        lua_getfield(L, -1, "remove");
+        if (!lua_isnil(L, -1)) {
+            /* Several removes: one per result the table no longer makes (project.lua). */
+            if (fusions->removed_count == fusions->removed_room) return luaL_error(L, "too many fusion removes");
+            fusions->removed[fusions->removed_count++] = fusion_card(L, -1, "a fusion's remove");
+            lua_pop(L, 2);
+            continue;
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "with");
+        if (!lua_istable(L, -1) || (lua_Integer)lua_rawlen(L, -1) != 2) return luaL_error(L, "a fusion's \"with\" names two cards");
+        lua_rawgeti(L, -1, 1);
+        lua_rawgeti(L, -2, 2);
+        if (fusions->count == fusions->room) return luaL_error(L, "too many fusions");
+        fusions->edits[fusions->count].a = fusion_card(L, -2, "a fusion's first card");
+        fusions->edits[fusions->count].b = fusion_card(L, -1, "a fusion's second card");
+        lua_pop(L, 3); /* the two cards and "with": the rule is what is left */
+        lua_getfield(L, -1, "result");
+        fusions->edits[fusions->count].result = lua_isnil(L, -1) ? 0 : fusion_card(L, -1, "a fusion's result");
+        fusions->count++;
+        lua_pop(L, 2);
+    }
+    return 0;
+}
+
 /* A weight written by name when the name means only this card, else by number. */
 static void add_card(lua_State *L, JsonText *text, int *first, int id)
 {
@@ -423,16 +503,19 @@ static int project_save(lua_State *L)
     static SavePool pools[DUELISTS * 3];
     static JsonText bodies[DUELISTS * 3 + 1];
     static ModProjectPool edits[DUELISTS * 3];
+    static ModProjectFusion fusion_edits[FUSION_EDITS_MAX];
+    static int fusion_removed[FUSION_EDITS_MAX];
     SaveRequest request = {cards, fields, 0, CARD_COUNT};
     SavePools drops = {pools, bodies, 0, DUELISTS * 3};
-    ModProject project = {folder, name, cards, 0, card_named, NULL, 0, NULL};
+    SaveFusions fusions = {fusion_edits, 0, FUSION_EDITS_MAX, fusion_removed, 0, FUSION_EDITS_MAX};
+    ModProject project = {.id = folder, .name = name, .cards = cards, .card_named = card_named};
     JsonText out = {0};
     FILE *there;
     char *old = NULL;
     int status, ok = 0;
     for (int i = 0; i < DUELISTS * 3; i++) pools[i].present = 0;
     if (!manifest_path(L, path, folder)) return 2;
-    lua_settop(L, 4);
+    lua_settop(L, 5);
     lua_pushcfunction(L, collect_cards);
     lua_pushlightuserdata(L, &request);
     lua_pushvalue(L, 3);
@@ -441,6 +524,12 @@ static int project_save(lua_State *L)
         lua_pushcfunction(L, collect_pools);
         lua_pushlightuserdata(L, &drops);
         lua_pushvalue(L, 4);
+        status = lua_pcall(L, 2, 0, 0);
+    }
+    if (status == LUA_OK && !lua_isnil(L, 5)) {
+        lua_pushcfunction(L, collect_fusions);
+        lua_pushlightuserdata(L, &fusions);
+        lua_pushvalue(L, 5);
         status = lua_pcall(L, 2, 0, 0);
     }
     if (status == LUA_OK) {
@@ -452,6 +541,10 @@ static int project_save(lua_State *L)
         project.pools = edits;
         project.pool_count = count;
         project.same_duelist = same_duelist;
+        project.fusions = fusions.edits;
+        project.fusion_count = fusions.count;
+        project.fusion_removed = fusions.removed;
+        project.fusion_removed_count = fusions.removed_count;
         there = fopen(path, "rb");
         if (there) fclose(there);
         if (there && !(old = read_whole(path))) snprintf(why, sizeof(why), "mod.json cannot be read");
@@ -536,7 +629,7 @@ static int install_pools(lua_State *L)
 
 int EditorData_Install(lua_State *L)
 {
-    static const luaL_Reg cards[] = {{"disc", cards_disc}, {NULL, NULL}};
+    static const luaL_Reg cards[] = {{"disc", cards_disc}, {"fusions", fusions_disc}, {NULL, NULL}};
     static const luaL_Reg project[] = {
         {"id_used", project_id_used}, {"list", project_list}, {"play", project_play}, {"read", project_read}, {"save", project_save}, {NULL, NULL}
     };

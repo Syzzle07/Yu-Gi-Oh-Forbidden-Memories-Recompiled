@@ -26,7 +26,7 @@ static int same_duelist(const char *written, const char *duelist)
 static void check(const char *what, const char *old, const ModProjectCard *cards, int count, const char *name,
                   const char *expected)
 {
-    ModProject project;
+    ModProject project = {0};
     JsonText out = {0};
     char why[256] = "";
     int ok;
@@ -58,7 +58,7 @@ static void check(const char *what, const char *old, const ModProjectCard *cards
 
 static void refuse(const char *what, const char *old, const ModProjectCard *cards, int count)
 {
-    ModProject project;
+    ModProject project = {0};
     JsonText out = {0};
     char why[256] = "";
     project.id = "mod";
@@ -83,7 +83,7 @@ static void refuse(const char *what, const char *old, const ModProjectCard *card
 static void check_pools(const char *what, const char *old, const ModProjectPool *pools, int pool_count,
                         const char *expected)
 {
-    ModProject project;
+    ModProject project = {0};
     JsonText out = {0}, again = {0};
     char why[256] = "";
     project.id = "mod";
@@ -112,7 +112,7 @@ static void check_pools(const char *what, const char *old, const ModProjectPool 
 /* Whether a merge with these pool edits is refused, with a reason. */
 static void refuse_pools(const char *what, const char *old, const ModProjectPool *pools, int pool_count)
 {
-    ModProject project;
+    ModProject project = {0};
     JsonText out = {0};
     char why[256] = "";
     project.id = "mod";
@@ -133,10 +133,73 @@ static void refuse_pools(const char *what, const char *old, const ModProjectPool
     JsonText_Free(&out);
 }
 
+/* Merges `old` with some fusion edits and compares the text with `expected`, then merges again.
+ * `removed` is a list of results the editor took away, `removed_count` how many. */
+static void check_fusions(const char *what, const char *old, const ModProjectFusion *fusions, int fusion_count,
+                          const int *removed, int removed_count, const char *name, const char *expected)
+{
+    ModProject project = {0};
+    JsonText out = {0}, again = {0};
+    char why[256] = "";
+    project.id = "mod";
+    project.name = name;
+    project.cards = NULL;
+    project.count = 0;
+    project.card_named = named;
+    project.pools = NULL;
+    project.pool_count = 0;
+    project.same_duelist = same_duelist;
+    project.fusions = fusions;
+    project.fusion_count = fusion_count;
+    project.fusion_removed = removed;
+    project.fusion_removed_count = removed_count;
+    if (!ModProject_Merge(old, &project, &out, why, sizeof why)) {
+        printf("FAIL %s: refused (%s)\n", what, why);
+        failures++;
+    } else if (!out.text || strcmp(out.text, expected) != 0) {
+        printf("FAIL %s:\n--- got ---\n%s\n--- want ---\n%s\n", what, out.text ? out.text : "(null)", expected);
+        failures++;
+    } else if (!ModProject_Merge(out.text, &project, &again, why, sizeof why) ||
+               strcmp(again.text, out.text) != 0) {
+        printf("FAIL %s: merging again changed the text\n", what);
+        failures++;
+    }
+    JsonText_Free(&again);
+    JsonText_Free(&out);
+}
+
+/* Whether a merge with fusion edits is refused, with a reason. */
+static void refuse_fusions(const char *what, const char *old, const ModProjectFusion *fusions, int fusion_count,
+                           const int *removed, int removed_count)
+{
+    ModProject project = {0};
+    JsonText out = {0};
+    char why[256] = "";
+    project.id = "mod";
+    project.name = NULL;
+    project.cards = NULL;
+    project.count = 0;
+    project.card_named = named;
+    project.pools = NULL;
+    project.pool_count = 0;
+    project.same_duelist = same_duelist;
+    project.fusions = fusions;
+    project.fusion_count = fusion_count;
+    project.fusion_removed = removed;
+    project.fusion_removed_count = removed_count;
+    if (ModProject_Merge(old, &project, &out, why, sizeof why)) {
+        printf("FAIL %s: accepted\n", what);
+        failures++;
+    } else if (!why[0]) {
+        printf("FAIL %s: no reason\n", what);
+        failures++;
+    }
+    JsonText_Free(&out);
+}
+
 int main(void)
 {
-    static const ModProjectCard none[] = { { 0, NULL } };
-    static const ModProjectCard two[] = { { 2, "{}" } };
+    static const ModProjectCard none[] = { { 0, NULL } };    static const ModProjectCard two[] = { { 2, "{}" } };
     static const ModProjectCard one[] = { { 1, "{\"name\": \"new\"}" } };
     static const ModProjectCard three[] = { { 3, "{\"attack\": 3000}" } };
     static const ModProjectCard seven[] = { { 7, "{\"level\": 4}" } };
@@ -355,6 +418,83 @@ int main(void)
         refuse_pools("an unknown pool", "{}", bad_pool, 1);
         refuse_pools("a pool in decks", "{}", decks_pool, 1);
         refuse_pools("a table that names a file", "{\"drops\": \"drops.json\"}", string_table, 1);
+    }
+    {
+        /* The fusions are the file's list with the editor's rules over it: a rule of the
+         * same pair (either order) takes the file's place, and everything else -- a rule
+         * the editor does not know, a remove, {"remove": "all"}, a "setting" -- stays as
+         * it was. A remove only takes the disc's answer away (Tables_Fusion is asked
+         * before Tables_FilterFusion), so it does not take a rule of the file's away. */
+        static const ModProjectFusion set[] = { { 3, 12, 40 }, { 5, 4, 0 } };
+        check_fusions("a pair changed, a pair forbidden",
+                      "{\"id\": \"m\", \"fusions\": [{\"with\": [12, 3], \"result\": 8}, {\"with\": [1, 2], "
+                      "\"result\": 9, \"setting\": \"x\"}, {\"remove\": \"all\"}]}", set, 2, NULL, 0, NULL,
+                      /* Kept rules keep their places and their layout; the editor's go last, in the file's order. */
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [\n        {\"with\": [1, 2], \"result\": 9, "
+                      "\"setting\": \"x\"},\n        {\"remove\": \"all\"},\n        {\"with\": [3, 12], \"result\": 40},\n"
+                      "        {\"with\": [4, 5], \"result\": null}\n    ]\n}\n");
+        static const ModProjectFusion take[] = { { 0, 0, 0 } };
+        static const int nine[] = { 9 };
+        /* The remove is written, and the file's rules that make 9 stay: the game still
+         * answers them before it looks at the disc's table. */
+        check_fusions("a result taken away",
+                      "{\"fusions\": [{\"with\": [1, 2], \"result\": 9}, {\"with\": [2, 9], \"result\": 10}, "
+                      "{\"remove\": 3}, {\"with\": [2, 7], \"result\": 9}]}", take, 0, nine, 1, NULL,
+                      "{\n    \"fusions\": [\n        {\"with\": [1, 2], \"result\": 9},\n        {\"with\": [2, 9], \"result\": 10},\n"
+                      "        {\"remove\": 3},\n        {\"with\": [2, 7], \"result\": 9},\n        {\"remove\": 9}\n    ]\n}\n");
+        static const ModProjectFusion all[] = { { 0, 0, 0 } };
+        static const int every[] = { -1 };
+        check_fusions("all removed", "{\"id\": \"m\", \"fusions\": [{\"with\": [1, 2], \"result\": 9}]}", all, 0,
+                      every, 1, NULL,
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [{\"with\": [1, 2], \"result\": 9}, "
+                      "{\"remove\": \"all\"}]\n}\n");
+        check_fusions("a new list", "{\"id\": \"m\"}", set, 2, NULL, 0, NULL,
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [{\"with\": [3, 12], \"result\": 40}, "
+                      "{\"with\": [4, 5], \"result\": null}]\n}\n");
+        static const ModProjectFusion none[] = { { 0, 0, 0 } };
+        check_fusions("a list given as a file is kept untouched", "{\"fusions\": \"fusions.json\"}", none, 0, NULL, 0, NULL,
+                      "{\n    \"fusions\": \"fusions.json\"\n}\n");
+        /* An editor-made mod is {"id": .., "cards": []}: its "cards" member is there, its "fusions" is not, and
+         * the fusion edits must still be written (after everything the file has). */
+        static const ModProjectFusion rule[] = { { 58, 336, 1 } };
+        check_fusions("a fusion added to a mod that has cards", "{\"id\": \"m\", \"cards\": []}", rule, 1, NULL, 0, NULL,
+                      "{\n    \"id\": \"m\",\n    \"cards\": [],\n    \"fusions\": [{\"with\": [58, 336], "
+                      "\"result\": 1}]\n}\n");
+        check_fusions("fusions go before a table the file already has",
+                      "{\"id\": \"m\", \"cards\": [], \"drops\": {\"Kaiba\": {\"pow\": {\"Sonic Maid\": 40}}}}",
+                      rule, 1, NULL, 0, NULL,
+                      "{\n    \"id\": \"m\",\n    \"cards\": [],\n    \"drops\": {\n        \"Kaiba\": {\"pow\": "
+                      "{\"Sonic Maid\": 40}}\n    },\n    \"fusions\": [{\"with\": [58, 336], \"result\": 1}]\n}\n");
+        check_fusions("a fusion added to a mod that has cards and a name",
+                      "{\"id\": \"m\", \"cards\": [], \"name\": \"M\"}", rule, 1, NULL, 0, NULL,
+                      "{\n    \"id\": \"m\",\n    \"cards\": [],\n    \"name\": \"M\",\n    \"fusions\": "
+                      "[{\"with\": [58, 336], \"result\": 1}]\n}\n");
+        /* Several removes: each written once, and one the file already has is not written twice. */
+        static const int pair_removed[] = { 3, 5 };
+        check_fusions("two results taken away",
+                      "{\"id\": \"m\", \"fusions\": [{\"with\": [9, 9], \"result\": 4}]}", none, 0, pair_removed, 2, NULL,
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [{\"with\": [9, 9], \"result\": 4}, {\"remove\": 3}, "
+                      "{\"remove\": 5}]\n}\n");
+        check_fusions("a remove the file has is kept once",
+                      "{\"id\": \"m\", \"fusions\": [{\"remove\": 3}, {\"with\": [1, 2], \"result\": 5}]}", none, 0,
+                      pair_removed, 2, NULL,
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [{\"remove\": 3}, {\"with\": [1, 2], \"result\": 5}, "
+                      "{\"remove\": 5}]\n}\n");
+        /* Item 6: a mod's rule and the remove of its result, saved unchanged: the pair still
+         * fuses, so it is not rewritten as {"with": [A, B], "result": null}. */
+        check_fusions("a rule and the remove of its result are kept", "{\"id\": \"m\", \"fusions\": "
+                      "[{\"with\": [2, 4], \"result\": 5}, {\"remove\": 5}]}", none, 0, NULL, 0, NULL,
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [{\"with\": [2, 4], \"result\": 5}, {\"remove\": 5}]\n}\n");
+        /* Item 1: a with rule with no "result" member is one the game drops (tables.c read_fusion
+         * notes it and returns): Save keeps it as it is, never rewriting it as "result": null. */
+        check_fusions("a rule with no result is kept as it is", "{\"id\": \"m\", \"fusions\": [{\"with\": [1, 2]}, "
+                      "{\"with\": [3, 4], \"result\": null}]}", none, 0, NULL, 0, NULL,
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [{\"with\": [1, 2]}, {\"with\": [3, 4], \"result\": null}]\n}\n");
+        check_fusions("a rule with no result is not turned into a forbid by an edit",
+                      "{\"id\": \"m\", \"fusions\": [{\"with\": [1, 2]}]}", rule, 1, NULL, 0, NULL,
+                      "{\n    \"id\": \"m\",\n    \"fusions\": [{\"with\": [1, 2]}, {\"with\": [58, 336], "
+                      "\"result\": 1}]\n}\n");
+        refuse_fusions("a list given as a file, with an edit", "{\"fusions\": \"fusions.json\"}", set, 2, NULL, 0);
     }
     if (failures) {
         printf("%d failure(s)\n", failures);

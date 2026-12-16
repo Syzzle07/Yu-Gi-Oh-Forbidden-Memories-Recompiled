@@ -18,6 +18,9 @@ extern const char *const ModProject_Fields[];   /* "name", "description", "attac
  * duelist's value itself. */
 typedef struct ModProjectPool { const char *key, *duelist, *pool, *body; } ModProjectPool;
 
+/* One fusion rule the editor set: the two cards of the pair (either order) and what they make, 0 to forbid it. */
+typedef struct ModProjectFusion { int a, b, result; } ModProjectFusion;
+
 typedef struct ModProject {
     const char *id, *name;            /* written first when `old` is NULL; `name` also replaces the old one when
                                         not NULL */
@@ -29,6 +32,10 @@ typedef struct ModProject {
     int pool_count;
     int (*same_duelist)(const char *written, const char *duelist);   /* whether a name in the file is that
                                                                        opponent; NULL: the same text */
+    const ModProjectFusion *fusions;  /* no pair twice; may be NULL when fusion_count is 0 */
+    int fusion_count;
+    const int *fusion_removed;       /* results the editor took away (-1: every rule); may be NULL */
+    int fusion_removed_count;        /* how many there are */
 } ModProject;
 
 /* The new mod.json in `out`, laid out by JsonText_Value (indent 0) and ended with a newline: 1, or 0 with why in
