@@ -125,9 +125,13 @@ static int fusions_disc(lua_State *L)
 
 /* --- JSON and Lua ------------------------------------------------------ */
 
-/* A null is left out of an object, and false in a list, whose places must not move. An object's members keep their
- * file order in its metatable's `__order` (a list of their names): Lua's table does not, and the game reads them
- * in that order (tables.c read_pool_table, Json_At). editor/project.lua reads it. */
+/* A null is false, in an object as in a list: a member the game reads as there, with no value (tables.c read_fusion
+ * reads a rule's "result": null as the one that forbids the pair, where no "result" member at all is a rule it drops).
+ * An object's members keep their file order in its metatable's `__order` (a list of their names): Lua's table does
+ * not, and the game reads them in that order (tables.c read_pool_table, Json_At). The names whose value was a null
+ * are in its metatable's `__null` (a set), since false is also how JSON false reaches Lua, and the game reads the
+ * two differently (tables.c read_deck_entry: "fixed": false is a pool, a null drops the entry). Both are read by
+ * editor/project.lua. */
 static void push_json(lua_State *L, const JsonValue *value)
 {
     const JsonValue *child;
@@ -145,7 +149,7 @@ static void push_json(lua_State *L, const JsonValue *value)
         if (Json_TypeOf(value) == JSON_ARRAY) {
             push_json(L, child);
             lua_rawseti(L, -2, ++at);
-        } else if (Json_TypeOf(child) != JSON_NULL) {
+        } else {
             push_json(L, child);
             lua_setfield(L, -2, Json_Name(child));
             named++;
@@ -156,11 +160,17 @@ static void push_json(lua_State *L, const JsonValue *value)
         lua_newtable(L); /* __order: the names, in the file's order */
         at = 0;
         for (child = Json_At(value, 0); child; child = Json_Next(child)) {
-            if (Json_TypeOf(child) == JSON_NULL) continue;
             lua_pushstring(L, Json_Name(child));
             lua_rawseti(L, -2, ++at);
         }
         lua_setfield(L, -2, "__order");
+        lua_newtable(L); /* __null: the names whose value is a null */
+        for (child = Json_At(value, 0); child; child = Json_Next(child)) {
+            if (Json_TypeOf(child) != JSON_NULL) continue;
+            lua_pushboolean(L, 1);
+            lua_setfield(L, -2, Json_Name(child));
+        }
+        lua_setfield(L, -2, "__null");
         lua_setmetatable(L, -2);
     }
 }
