@@ -336,10 +336,18 @@ local function fusion_tests()
     assert(forbidden and forbidden.result == nil and forbidden.mod, "a forbidden fusion is a row of its own")
     assert(q:fusion_changed(2, 4), "and a change")
 
-    -- Save writes only what differs from the disc: the two rules, the rest of the file's left as it is.
+    -- Save writes only what differs from the disc, and not a rule the file already says: both
+    -- rules are the file's own (1+2 is 5, 2+4 is forbidden), so neither is written again.
     local rules = q:fusion_edits()
-    assert(#rules == 2, "two rules: the pair changed and the one forbidden")
-    assert(rules[2].result == nil, "the forbidden one is null")
+    assert(#rules == 0, "nothing to write: the file says both rules already")
+
+    -- A null result in the file is the forbid the game reads (tables.c read_fusion: no "result"
+    -- at all is a rule it drops, a null one is the forbid). Read as one, it is not written again.
+    local qn = fused({fusions = {{with = {1, 2}, result = false}}})
+    local forbidden_disc = row_of(qn, 1, 2)
+    assert(forbidden_disc and forbidden_disc.result == nil and forbidden_disc.mod,
+           "a null result forbids the disc's pair")
+    assert(#qn:fusion_edits() == 0, "and the file's own forbid is not written again")
 
     -- A remove of a result the disc makes is written as the result (the rule the game reads).
     local r = fused({fusions = {{remove = 5}}})
@@ -401,6 +409,34 @@ local function fusion_tests()
     local disc_pair = row_of(n, 1, 2)
     assert(disc_pair and disc_pair.result == 3 and not disc_pair.mod, "a with rule with no result changes nothing")
     assert(#n:fusion_edits() == 0, "and Save writes nothing for it")
+
+    -- A result the editor cannot name (a mod's card, by name) is a rule it does not show, but the game
+    -- reads it: the file's answer for the pair is not the older rule the editor did read, so the
+    -- screen's own is written rather than taken for the same.
+    local unread = fused({fusions = {{with = {1, 2}, result = 5}, {with = {1, 2}, result = "Other Mod Card"}}})
+    unread:set_fusion(1, 2, 5)
+    local unread_edits = unread:fusion_edits()
+    assert(#unread_edits == 1 and unread_edits[1].result == 5,
+           "the file's last rule names a card the editor cannot, so the 5 is written: " .. #unread_edits)
+    -- But the pair's answer is its LAST rule, in the file's order: a readable rule after the unreadable
+    -- one is the game's answer, and nothing is written for it.
+    local back = fused({fusions = {{with = {1, 2}, result = "Other Mod Card"}, {with = {1, 2}, result = 5}}})
+    back:set_fusion(1, 2, 5)
+    assert(#back:fusion_edits() == 0, "an unreadable rule, then a readable 5: nothing to write: " .. #back:fusion_edits())
+    local back_writes = 0
+    assert(back:save(function() back_writes = back_writes + 1 return true end) == true, "the save writes")
+    assert(not back:unsaved(), "and nothing is left unsaved")
+    assert(#back:fusion_edits() == 0, "nor written again")
+
+    -- The last rule of a pair is the one the game reads (tables.c read_fusion, rules in order): the
+    -- file makes 1+2 = 5 and then forbids it. The screen at 5 is what the game has, so nothing is
+    -- written; a reader that stopped at the first rule (5) would skip it and leave the forbid.
+    local last = fused({fusions = {{with = {1, 2}, result = 5}, {with = {1, 2}, result = false}}})
+    last:set_fusion(1, 2, 5)
+    assert(row_of(last, 1, 2).result == 5, "the file's last rule for the pair forbids it; the screen makes it 5")
+    local last_edits = last:fusion_edits()
+    assert(#last_edits == 1 and last_edits[1].with[1] == 1 and last_edits[1].with[2] == 2 and last_edits[1].result == 5,
+           "the screen at 5 over the file's forbid: the 5 is written, once")
 end
 
 -- --- decks ----------------------------------------------------------------
@@ -437,8 +473,32 @@ local function decks_tests()
            "the entry's cards over the disc's deck, as the game deals them")
     local quoted = pooled({decks = {Teana = {fixed = "true", [3] = 40}}})
     assert(quoted:fixed_why(2) == "\"fixed\" is not true", "a \"fixed\" in quotes is not used either")
-    assert(not quoted:deck_read_only(2) and same(quoted:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, {[3] = 40}, false, true)),
-           "the weighted pool then")
+    -- The game drops the whole entry, its cards too (tables.c read_deck_entry): the deck stays the disc's.
+    assert(not quoted:deck_read_only(2) and same(quoted:pool(2, "deck"), DISC_POOLS[2].deck),
+           "the entry left out, so the disc's deck")
+    -- A "fixed": false is no fixed deck: read_deck_entry reads the entry as a weighted pool.
+    local false_fixed = pooled({decks = {Teana = {fixed = false, [3] = 40}}})
+    assert(false_fixed:fixed_why(2) == "\"fixed\" is not true", "a \"fixed\": false is not a fixed deck")
+    assert(same(false_fixed:pool(2, "deck"), Pools.apply(DISC_POOLS[2].deck, {[3] = 40}, false, true)),
+           "a \"fixed\": false is the weighted pool the game deals")
+    -- A "fixed": null is not: the game drops the whole entry (tables.c read_deck_entry), so it is no pool either.
+    -- Lua gets a null as false, so the reader marks it in the object's metatable (editor_data.c push_json): the
+    -- same metatable here, by hand.
+    local null_entry = setmetatable({fixed = false, [3] = 40}, {__null = {fixed = true}})
+    local null_fixed = pooled({decks = {Teana = null_entry}})
+    assert(null_fixed:fixed_why(2) == "\"fixed\" is not true", "a null \"fixed\"")
+    assert(same(null_fixed:pool(2, "deck"), DISC_POOLS[2].deck), "the whole entry dropped: the disc's deck")
+    assert(not null_fixed:unsaved(), "and nothing of it to save")
+    -- But a dropped entry takes nothing of an earlier one away: the game applies the entries in turn, and
+    -- keeps the latest fixed deck it read (tables.c read_deck_entry returns, Tables_FixedDeck keeps it).
+    local then_null = setmetatable(
+        {all = {fixed = true, [3] = 40}, Teana = setmetatable({fixed = false, [4] = 512}, {__null = {fixed = true}})},
+        {__order = {"all", "Teana"}})
+    local kept_fixed = pooled({decks = then_null})
+    assert(kept_fixed:fixed_used(2) and kept_fixed:pool(2, "deck")[3] == 40,
+           "\"all\" made Teana's fixed deck, and the dropped entry after it leaves it: " ..
+           tostring(kept_fixed["fixed"][2]) .. " " .. tostring(kept_fixed:pool(2, "deck")[3]))
+    assert(kept_fixed:fixed_why(2) == nil, "the dropped entry is no fixed deck, so none says why not")
     assert(fixed:fixed_why(2) == nil and fixed:fixed_used(2), "a fixed deck of 40 is used")
     -- A card with no copies is not a card of the deck shown (tables.c read_fixed_deck skips it)...
     local zero = pooled({decks = {Teana = {fixed = true, [3] = 40, [4] = 0}}})

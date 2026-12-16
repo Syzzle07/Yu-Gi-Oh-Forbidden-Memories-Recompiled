@@ -52,7 +52,7 @@ function Project.new(game, names, folder, name, manifest, pools)
                                changed = {}, disc_cards = {}, by_name = nil, is_new = manifest == nil,
                                pools = pools, disc_pools = {}, drop_pools = {}, drop_written = {}, file_edits = {}, fixed = {},
                                fixed_cards = {}, fixed_entry = {},
-                               fusion_file = {}, fusion_screen = {}, fusion_written = {}}, Project)
+                               fusion_file = {}, fusion_screen = {}, fusion_written = {}, fusion_unread = {}}, Project)
     if manifest then
         self.name = is_text(manifest.name) and manifest.name or name
         for _, entry in ipairs(type(manifest.cards) == "table" and manifest.cards or {}) do
@@ -449,16 +449,24 @@ function Project:read_fusion(rule)
     -- Read as the game reads it (src/pc/cards/tables.c read_fusion): a rule with
     -- no "result" member at all is one it notes and drops, so the disc's answer
     -- stands; "result": null (or 0) is the one that forbids the pair.
-    if rule.result == nil then return nil end
     local a, b = self:number_of(rule.with[1]), self:number_of(rule.with[2])
     if not a or not b then return nil end
     local result = rule.result
-    if result == false or result == 0 then
+    if result == nil then
+        -- Not a rule the game keeps either: the pair's last rule the editor can read stays its answer.
+        return nil
+    elseif result == false or result == 0 then
         result = nil
     else
         result = self:number_of(result)
-        if not result then return nil end
+        if not result then
+            -- A card the editor cannot name, which the game may: its rule still answers for the pair
+            -- (the last one in the file, which this one may be: fusion_unread, read_fusions).
+            self.fusion_unread[pair_key(a, b)] = true
+            return nil
+        end
     end
+    self.fusion_unread[pair_key(a, b)] = nil -- a rule read after it is the pair's answer
     return {a = math.min(a, b), b = math.max(a, b), result = result}
 end
 
@@ -615,15 +623,26 @@ function Project:fusion_edits()
     local out = {}
     -- One remove rule is enough to take every recipe of a result away; the file's others stay.
     for _, result in ipairs(removed) do out[#out + 1] = {remove = result} end
-    local written_pairs = {}
+    -- What the file says of a pair, in the shape of an edit's result: its last rule wins, as the
+    -- game reads the rules in order (tables.c read_fusion).
+    local file_result, file_named = {}, {}
     for _, rule in ipairs(self.fusion_file) do
-        if rule.a then written_pairs[pair_key(rule.a, rule.b)] = true end
+        if rule.a then
+            local k = pair_key(rule.a, rule.b)
+            file_result[k], file_named[k] = rule.result, true
+        end
+    end
+    -- A result the editor cannot name (a mod's card by name, a card past the disc) makes its rule
+    -- unreadable (read_fusion): the game still reads it for the pair, so the pair's answer is not the
+    -- file's last rule the editor could read (fusion_unread, read_fusions).
+    local function written(k, result)
+        return file_named[k] == true and not self.fusion_unread[k] and file_result[k] == result
     end
     for _, row in ipairs(disc) do
         local k, e = pair_key(row.a, row.b), eff[pair_key(row.a, row.b)]
         if e.gone then
             if not e.all and not taken[row.result] then out[#out + 1] = {with = {row.a, row.b}} end
-        elseif e.result ~= row.result then
+        elseif e.result ~= row.result and not written(k, e.result) then
             out[#out + 1] = {with = {row.a, row.b}, result = e.result}
         end
     end
@@ -637,22 +656,34 @@ function Project:fusion_edits()
         if not self:disc_result(e.a, e.b) then
             if e.gone then
                 if named[k] and not e.all then out[#out + 1] = {with = {e.a, e.b}} end
-            elseif e.result ~= nil and not written_pairs[k] then
-                -- A rule the file already has for this pair is not written again.
+            elseif e.result ~= nil and not written(k, e.result) then
                 out[#out + 1] = {with = {e.a, e.b}, result = e.result}
             end
         end
     end
-    -- What was written last time is not written again.
+    -- What was written last time is not written again: a rule already in the file that is the
+    -- one the game reads for its pair (the last) is taken from the written list; an older rule
+    -- of a pair the file names again is not.
     local written, kept = {}, {}
     for i, rule in ipairs(self.fusion_written) do written[i] = rule end
+    local last_written = {}
+    for i, rule in ipairs(self.fusion_written) do
+        if rule.a then last_written[pair_key(rule.a, rule.b)] = i end
+    end
     for _, rule in ipairs(out) do
         local read = as_read(rule)
         local had = false
-        for i = 1, #written do
-            if written[i] and same_rule(written[i], read) then
+        if read.a then
+            local i = last_written[pair_key(read.a, read.b)]
+            if i and written[i] and same_rule(written[i], read) then
                 written[i], had = nil, true
-                break
+            end
+        else
+            for i = 1, #written do
+                if written[i] and same_rule(written[i], read) then
+                    written[i], had = nil, true
+                    break
+                end
             end
         end
         if not had then kept[#kept + 1] = rule end
@@ -883,6 +914,21 @@ function Project:names_in_order(table_)
     return names
 end
 
+-- Whether `table_[name]` was a JSON null in the file: it reaches Lua as false, as JSON false does, and the file's
+-- metatable keeps the nulls' names (`__null`, editor_data.c push_json). A table made by a script has none.
+local function is_null(table_, name)
+    local meta = getmetatable(table_)
+    return type(meta) == "table" and type(meta.__null) == "table" and meta.__null[name] == true
+end
+
+-- Whether a "fixed" member is one the game reads: true, false or a number (tables.c read_deck_entry). One it is
+-- not (a null, a text) drops the whole entry, its cards too, so the editor applies nothing of it either.
+function Project:fixed_read(entry)
+    local fixed = entry.fixed
+    if is_null(entry, "fixed") then return false end
+    return fixed == nil or type(fixed) == "boolean" or math.type(fixed) == "integer"
+end
+
 -- The manifest's "decks": each opponent's deck, as the loader reads it, in the file's order.
 function Project:read_decks(decks)
     if type(decks) ~= "table" then return end
@@ -892,9 +938,16 @@ function Project:read_decks(decks)
         if type(entry) == "table" then
             -- A "fixed" member, true or not, is a fixed deck entry (tables.c read_deck_entry), read by
             -- read_fixed_deck or, when the game does not use it, as the weighted pool the game deals from instead.
+            -- One the game does not read at all is no entry: its cards are not applied.
             local fixed = self:is_fixed_deck(entry)
             for _, opponent in ipairs(opponents) do
-                if fixed then
+                if not self:fixed_read(entry) then
+                    -- The game drops the whole entry (tables.c read_deck_entry returns): nothing of it is
+                    -- applied, and nothing read before it is taken away (Tables_FixedDeck keeps the latest
+                    -- fixed deck it read). The screen says why, of the entry: only when it is the entry
+                    -- the opponent's fixed deck is (a later one, read, is the one the game has).
+                    if self.fixed[opponent] == nil then self.fixed_entry[opponent] = entry end
+                elseif fixed then
                     -- The whole deck, by copies: not a pool the screen weighs. Kept as written (the screen shows it,
                     -- read-only, when the game uses it, and says why not when it does not).
                     self.fixed[opponent] = true
