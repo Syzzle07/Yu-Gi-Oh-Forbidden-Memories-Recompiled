@@ -172,7 +172,7 @@ Run all commands from the repository root.
 
 ## Community
 
-Join the [Discord](https://discord.gg/7DbsjUtsEQ)to follow development, ask questions
+Join the [Discord](https://discord.gg/7DbsjUtsEQ) to follow development, ask questions
 and report issues.
 
 ## License
