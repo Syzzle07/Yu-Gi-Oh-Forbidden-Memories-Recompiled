@@ -28,10 +28,15 @@ function cards.disc(id)
             level = 4, type = 3, attribute = 1, star1 = 1, star2 = 2}
 end
 
--- Two opponents, their pools small, so an edit of one can be worked out exactly.
+-- Two opponents, their pools small, so an edit of one can be worked out exactly. Simon Muran's deck has the
+-- 16 cards the game deals one from; Teana's 10, under its 14, which the screen warns of.
+local retail_deck = {}
+for card = 1, 16 do retail_deck[card] = 128 end
 local disc_pools = {
-    [1] = {pow = {[1] = 1024, [2] = 1024}, bcd = {[1] = 2048}, tec = {[2] = 2048}},
-    [2] = {pow = {[7] = 2048}, bcd = {[7] = 2048}, tec = {[7] = 2048}},
+    [1] = {pow = {[1] = 1024, [2] = 1024}, bcd = {[1] = 2048}, tec = {[2] = 2048}, deck = retail_deck},
+    [2] = {pow = {[7] = 2048}, bcd = {[7] = 2048}, tec = {[7] = 2048},
+           deck = {[1] = 204, [2] = 204, [3] = 204, [4] = 204, [5] = 204, [6] = 204, [7] = 204, [8] = 204,
+                   [9] = 204, [10] = 208}},
 }
 local pools = {count = 2, names = {[1] = "Simon Muran", [2] = "Teana"}}
 function pools.disc(opponent, pool) return (disc_pools[opponent] or {})[pool] end
@@ -87,6 +92,13 @@ end
 local function has(text)
     for _, t in ipairs(texts) do
         if t.text == text then return t end
+    end
+end
+
+-- The first text that begins with `start`: a long line is cut to its room, with "...".
+local function starts(start)
+    for _, t in ipairs(texts) do
+        if t.text:sub(1, #start) == start then return t end
     end
 end
 
@@ -534,6 +546,101 @@ check("10. drop-missing-cards' Simon Muran drops are entered through the screen 
         end
     end
     assert(not saved[1].drops[2] or next(saved[1].drops[2]) == nil, "nothing of another opponent")
+end)
+
+-- --- decks ----------------------------------------------------------------
+
+check("11. the Decks tab shows the opponents' decks, and an edit of one is saved as its deck", function()
+    start()
+    create_mod("My Mod 2!")
+    press("Decks")
+    assert(has("Simon Muran"), "the opponents are listed")
+    assert(has("Weight"), "the deck's weights are shown, as the drops'")
+    give(20, 300)
+    press("Save")
+    assert(#saved == 1 and saved[1].drops and saved[1].drops[1], "the deck is written under the opponent")
+    local edit = saved[1].drops[1].deck
+    assert(edit and edit[20] == 300, "with the card's weight")
+    assert(saved[1].drops[2] == nil, "and nothing of the other opponent")
+    -- And it is a valid edit: the game applies it to the retail deck and deals a deck from it, the card added
+    -- and every weight of the deck kept.
+    local after = Pools.apply(retail_deck, {[20] = 300}, edit.replace == true, true)
+    assert(after, "the deck the game makes from the written edit is a deck")
+    assert(after[20] == 300 and Pools.total(after) == 2048, "the card added, the deck scaled to its 2048")
+    for card = 1, 16 do assert(after[card] and after[card] > 0, "and the retail deck's cards kept") end
+end)
+
+check("12. a deck under 14 cards is warned of, not stopped", function()
+    start()
+    create_mod("My Mod 2!")
+    press("Decks")
+    press("Teana")
+    assert(has("The game keeps the old deck under 14 cards."), "the warning")
+    press("005  Card 5")
+    assert(has("Weight") and has("204"), "the card is chosen, its weight the disc's share")
+    texts = {}
+    draw(960, 720)
+    assert(has("The game keeps the old deck under 14 cards."), "still warned while it is under 14")
+    press("Save")
+    assert(#saved == 0, "nothing changed, nothing written")
+    -- A weight that would leave one card is refused by the game's rules, not by the screen: the pool stays.
+    press("204")
+    type("2048")
+    key("return")
+    assert(has("Add a card") and has("The game keeps the old deck under 14 cards."), "the screen goes on")
+    press("Save")
+    assert(#saved == 0, "and the refused deck is written nowhere")
+end)
+
+check("13. a fixed deck is shown read-only, and kept as it was", function()
+    start({mods = {{name = "Old", folder = "old"}},
+           manifests = {old = {name = "Old", decks = {Teana = {fixed = true, [7] = 40}}}}})
+    press("Old")
+    press("Decks")
+    press("Teana")
+    assert(starts("This deck is fixed by the mod"), "why it is read-only")
+    assert(not has("Add a card"), "nothing is offered to change it")
+    -- The deck shown is the fixed one itself, not the disc's retail deck.
+    assert(has("007  Kuriboh") and has("40"), "its own cards and copies")
+    assert(not has("001  Card 1"), "nothing of the disc's deck")
+    assert(starts("a fixed deck: edit it in mod.json"), "where it is edited")
+    press("Save")
+    assert(#saved == 0, "and nothing is written")
+end)
+
+check("13b. a fixed deck the game does not use is said so, with why, and the weighted deck is shown", function()
+    -- 39 copies: the game leaves the fixed deck out (tables.c read_fixed_deck).
+    start({mods = {{name = "Old", folder = "old"}},
+           manifests = {old = {name = "Old", decks = {Teana = {fixed = true, [7] = 39}}}}})
+    press("Old")
+    press("Decks")
+    press("Teana")
+    assert(starts("The fixed deck is not used: it is 39 cards, not 40"), "why it is not used")
+    assert(not starts("This deck is fixed by the mod"), "so it is not shown as the deck")
+    assert(has("Add a card"), "the weighted deck is the one edited")
+    -- "fixed" in quotes is no fixed deck either (tables.c read_deck_entry).
+    start({mods = {{name = "Old", folder = "old"}},
+           manifests = {old = {name = "Old", decks = {Teana = {fixed = "true", [7] = 40}}}}})
+    press("Old")
+    press("Decks")
+    press("Teana")
+    assert(starts("The fixed deck is not used: \"fixed\" is not true"), "a \"fixed\" in quotes is not used")
+end)
+
+-- The tabs keep the bar's message its room at every width (8e), and the Decks screen fits too.
+check("14. the Decks screen draws at 960 and at 640 wide without clipping", function()
+    for _, width in ipairs({960, 640}) do
+        start()
+        create_mod("My Mod 2!")
+        press("Decks")
+        texts = {}
+        draw(width, 720)
+        local right = 0
+        for _, t in ipairs(texts) do right = math.max(right, t.x + 8 * (utf8.len(t.text) or 0)) end
+        assert(right <= width, width .. ": nothing is drawn past the right edge")
+        assert(not has("S/A-POW"), width .. ": the drops' pool buttons are not here")
+        assert(has("Weight"), width .. ": the deck's weight field is")
+    end
 end)
 
 for _, c in ipairs(checks) do

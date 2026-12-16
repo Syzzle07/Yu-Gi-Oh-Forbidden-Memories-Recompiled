@@ -816,6 +816,24 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_pools COMMAND memories_lua_script_test tests/pc/editor_pools_test.lua editor/pools.lua
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    # The editor's Save end to end: its Lua project through the real C writer (editor_data.c, mod_project.c).
+    add_executable(memories_editor_save_test tests/pc/editor_save_test.c src/pc/platform/editor_data.c
+        src/pc/mods/mod_project.c src/pc/mods/json_write.c src/pc/mods/json.c src/pc/platform/paths.c
+        src/pc/cards/disc_fusions.c ${MEMORIES_LUA_LIBRARY})
+    target_include_directories(memories_editor_save_test PRIVATE src)
+    target_compile_definitions(memories_editor_save_test PRIVATE _POSIX_C_SOURCE=200809L)
+    target_link_libraries(memories_editor_save_test PRIVATE m)
+    if(WIN32)
+        target_link_libraries(memories_editor_save_test PRIVATE memories_pc_fs)
+    endif()
+    if(NOT MSVC)
+        # The game's own units are built with -w (MEMORIES_GAME_UNIT_OPTIONS): this test has them as they are.
+        set_source_files_properties(src/pc/platform/editor_data.c PROPERTIES COMPILE_OPTIONS "-w")
+        target_compile_options(memories_editor_save_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME pc_editor_save COMMAND memories_editor_save_test editor/ WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(pc_editor_save PROPERTIES
+        ENVIRONMENT "MEMORIES_USER_DIR=${CMAKE_BINARY_DIR}/editor-save-user")
     add_executable(memories_json_write_test tests/pc/json_write_test.c src/pc/mods/json_write.c src/pc/mods/json.c)
     add_executable(memories_mod_project_test tests/pc/mod_project_test.c src/pc/mods/mod_project.c
         src/pc/mods/json_write.c src/pc/mods/json.c)
@@ -940,7 +958,7 @@ if(BUILD_TESTING)
     if(NOT MSVC)
         target_compile_options(memories_tables_test PRIVATE -Wall -Wextra -Wpedantic -Werror ${MEMORIES_GAME_HEADER_WARNINGS})
     endif()
-    add_test(NAME pc_tables COMMAND memories_tables_test)
+    add_test(NAME pc_tables COMMAND memories_tables_test WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     # The battle damage's number past 32767 (damage_number.h).
     add_executable(memories_damage_number_test tests/pc/damage_number_test.c)
     target_include_directories(memories_damage_number_test PRIVATE src)

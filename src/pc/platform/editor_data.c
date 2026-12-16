@@ -125,12 +125,14 @@ static int fusions_disc(lua_State *L)
 
 /* --- JSON and Lua ------------------------------------------------------ */
 
-/* A null is left out of an object, and false in a list, whose places must not move. */
+/* A null is left out of an object, and false in a list, whose places must not move. An object's members keep their
+ * file order in its metatable's `__order` (a list of their names): Lua's table does not, and the game reads them
+ * in that order (tables.c read_pool_table, Json_At). editor/project.lua reads it. */
 static void push_json(lua_State *L, const JsonValue *value)
 {
     const JsonValue *child;
-    lua_Integer at = 0;
-    luaL_checkstack(L, 4, "mod.json is nested too deep");
+    lua_Integer at = 0, named = 0;
+    luaL_checkstack(L, 5, "mod.json is nested too deep");
     switch (Json_TypeOf(value)) {
     case JSON_STRING: lua_pushstring(L, Json_String(value, "")); return;
     case JSON_NUMBER: lua_pushinteger(L, Json_Number(value, 0)); return;
@@ -146,7 +148,20 @@ static void push_json(lua_State *L, const JsonValue *value)
         } else if (Json_TypeOf(child) != JSON_NULL) {
             push_json(L, child);
             lua_setfield(L, -2, Json_Name(child));
+            named++;
         }
+    }
+    if (Json_TypeOf(value) == JSON_OBJECT && named > 0) {
+        lua_newtable(L); /* the metatable */
+        lua_newtable(L); /* __order: the names, in the file's order */
+        at = 0;
+        for (child = Json_At(value, 0); child; child = Json_Next(child)) {
+            if (Json_TypeOf(child) == JSON_NULL) continue;
+            lua_pushstring(L, Json_Name(child));
+            lua_rawseti(L, -2, ++at);
+        }
+        lua_setfield(L, -2, "__order");
+        lua_setmetatable(L, -2);
     }
 }
 
@@ -340,12 +355,13 @@ typedef struct SavePool {
 } SavePool;
 
 typedef struct SavePools {
-    SavePool *pools; /* DUELISTS * 3, by (opponent - 1) * 3 + pow/bcd/tec */
+    SavePool *pools; /* DUELISTS * 4, by (opponent - 1) * 4 + pow/bcd/tec/deck */
     JsonText *texts;
     int count, room;
 } SavePools;
 
-static const char *const drop_pools[] = {"pow", "bcd", "tec"};
+/* A drop's pools, and the deck (a "decks" entry: the duelist's whole value). */
+static const char *const drop_pools[] = {"pow", "bcd", "tec", "deck"};
 
 /* The fusion rules the script changed: {with = {A, B}, result = C or nil}, and the removes,
  * one per result the table no longer makes. */
@@ -409,6 +425,16 @@ static void add_card(lua_State *L, JsonText *text, int *first, int id)
     JsonText_Number(text, (long)lua_tointeger(L, -1));
 }
 
+/* A card kept by name, which the disc does not have (a mod's card): written as it is, by name. */
+static void add_named_card(lua_State *L, JsonText *text, int *first)
+{
+    if (!*first) JsonText_Add(text, ", ");
+    *first = 0;
+    JsonText_String(text, lua_tostring(L, -2));
+    JsonText_Add(text, ": ");
+    JsonText_Number(text, (long)lua_tointeger(L, -1));
+}
+
 static int collect_pools(lua_State *L)
 {
     SavePools *pools = lua_touserdata(L, 1);
@@ -422,15 +448,16 @@ static int collect_pools(lua_State *L)
             int which = -1, first = 1;
             JsonText *text;
             if (!lua_isstring(L, -2) || !lua_istable(L, -1)) return luaL_error(L, "a drop is a pool by its name");
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 if (!strcmp(lua_tostring(L, -2), drop_pools[i])) which = i;
             }
-            if (which < 0) return luaL_error(L, "a drop is pow, bcd or tec");
+            if (which < 0) return luaL_error(L, "a drop is pow, bcd, tec or deck");
             if (pools->count == pools->room) return luaL_error(L, "too many drops");
-            pool = &pools->pools[(size_t)(opponent - 1) * 3 + which];
+            pool = &pools->pools[(size_t)(opponent - 1) * 4 + which];
             text = &pools->texts[pools->count];
-            pool->pool.key = "drops";
-            pool->pool.pool = drop_pools[which];
+            /* A deck is not a pool of "drops": a duelist's "decks" entry is its pool itself. */
+            pool->pool.key = which == 3 ? "decks" : "drops";
+            pool->pool.pool = which == 3 ? NULL : drop_pools[which];
             pool->duelist = Tables_DuelistNames[opponent];
             pool->pool.duelist = pool->duelist;
             pool->present = 1;
@@ -442,8 +469,14 @@ static int collect_pools(lua_State *L)
             }
             lua_pop(L, 1);
             for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+                /* An integer is a disc card; a text is a card the disc lacks, kept by its name (a mod's
+                 * card), which the game may know: it is written back as the file had it. */
+                if (lua_type(L, -2) == LUA_TSTRING && lua_isinteger(L, -1)) {
+                    add_named_card(L, text, &first);
+                    continue;
+                }
                 if (!lua_isinteger(L, -2) || !lua_isinteger(L, -1))
-                    return luaL_error(L, "a card is its number and a whole weight");
+                    return luaL_error(L, "a card is its number or name, and a whole weight");
                 if (lua_tointeger(L, -2) < 1 || lua_tointeger(L, -2) > CARD_COUNT)
                     return luaL_error(L, "card %d is not 1 to %d", (int)lua_tointeger(L, -2), CARD_COUNT);
                 if (lua_tointeger(L, -1) < 0) return luaL_error(L, "a weight is 0 or more");
@@ -500,20 +533,22 @@ static int project_save(lua_State *L)
     char path[PATH_SIZE], directory[PATH_SIZE], why[256] = "not enough memory";
     static ModProjectCard cards[CARD_COUNT];
     static JsonText fields[CARD_COUNT + 1];
-    static SavePool pools[DUELISTS * 3];
-    static JsonText bodies[DUELISTS * 3 + 1];
-    static ModProjectPool edits[DUELISTS * 3];
+    static SavePool pools[DUELISTS * 4];
+    static JsonText bodies[DUELISTS * 4 + 1];
+    static ModProjectPool edits[DUELISTS * 4];
     static ModProjectFusion fusion_edits[FUSION_EDITS_MAX];
     static int fusion_removed[FUSION_EDITS_MAX];
     SaveRequest request = {cards, fields, 0, CARD_COUNT};
-    SavePools drops = {pools, bodies, 0, DUELISTS * 3};
+    SavePools drops = {pools, bodies, 0, DUELISTS * 4};
     SaveFusions fusions = {fusion_edits, 0, FUSION_EDITS_MAX, fusion_removed, 0, FUSION_EDITS_MAX};
-    ModProject project = {.id = folder, .name = name, .cards = cards, .card_named = card_named};
+    ModProject project = {.id = folder, .name = name, .cards = cards, .card_named = card_named,
+                          .pools = edits, .same_duelist = same_duelist,
+                          .fusions = fusion_edits, .fusion_removed = fusion_removed};
     JsonText out = {0};
     FILE *there;
     char *old = NULL;
     int status, ok = 0;
-    for (int i = 0; i < DUELISTS * 3; i++) pools[i].present = 0;
+    for (int i = 0; i < DUELISTS * 4; i++) pools[i].present = 0;
     if (!manifest_path(L, path, folder)) return 2;
     lua_settop(L, 5);
     lua_pushcfunction(L, collect_cards);
@@ -534,7 +569,7 @@ static int project_save(lua_State *L)
     }
     if (status == LUA_OK) {
         int count = 0;
-        for (int i = 0; i < DUELISTS * 3; i++) {
+        for (int i = 0; i < DUELISTS * 4; i++) {
             if (pools[i].present) edits[count++] = pools[i].pool;
         }
         project.count = request.count;

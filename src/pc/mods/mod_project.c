@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 const char *const ModProject_Fields[] = {
     "name", "description", "attack", "defense", "type", "attribute", "level", "stars", NULL
@@ -275,17 +276,6 @@ static int table_edited(const ModProject *project, int table)
     return 0;
 }
 
-static int duelist_edited(const ModProject *project, int table, const char *written)
-{
-    int i;
-    for (i = 0; i < project->pool_count; i++) {
-        const ModProjectPool *edit = &project->pools[i];
-        if (edit->key && table_of(edit->key) == table && edit->duelist &&
-            same_name(project, written, edit->duelist)) return 1;
-    }
-    return 0;
-}
-
 /* Whether `member` is the first of its name in `object`: the game reads that one. */
 static int first_named(const JsonValue *object, const JsonValue *member)
 {
@@ -376,14 +366,38 @@ static int add_pool(JsonText *out, int *first, const char *name, const JsonValue
     return 1;
 }
 
+/* The pool a written name is ("S/A-POW" is "pow"), or -1: the same spellings as editor/project.lua's. */
+static int pool_index(const char *name)
+{
+    static const char *const spellings[][3] = {
+        {"pow", "S/A-POW", "SA-POW"}, {"bcd", "B/C/D", "BCD"}, {"tec", "S/A-TEC", "SA-TEC"}};
+    int i, j;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            const char *a = name, *b = spellings[i][j];
+            /* Letters only, as the game compares them (tables.c same_letters). */
+            for (;;) {
+                while (*a && !isalnum((unsigned char)*a)) a++;
+                while (*b && !isalnum((unsigned char)*b)) b++;
+                if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) break;
+                if (!*a) return i;
+                a++, b++;
+            }
+        }
+    }
+    return -1;
+}
+
 /* One opponent: its old pools in place, new ones at the end in the order pow, bcd, tec, and 0 when it has none
- * left. In "decks" a duelist's value is its pool itself. */
+ * left. In "decks" a duelist's value is its pool itself. The editor's pools of a duelist come by (opponent, pool):
+ * "pow" and "S/A-POW" are one pool to the game, applied one after the other, so the precomputed edit of that pool
+ * (what the screen showed after both) is written once, where its first spelling is, and the others are left out. */
 static int add_duelist(JsonText *out, int *first, const char *written, const JsonValue *value, int table,
                        const ModProject *project, JsonDocument *const *bodies)
 {
     JsonText text = {0};
     const JsonValue *member;
-    int i, inner = 1, any = 0;
+    int i, inner = 1, any = 0, done[4] = {0, 0, 0, 0};
     JsonText_Add(&text, table == TABLE_DECKS ? "" : "{");
     if (table == TABLE_DECKS) {
         int edit = edit_index(project, table, written, NULL);
@@ -393,7 +407,19 @@ static int add_duelist(JsonText *out, int *first, const char *written, const Jso
     } else if (Json_TypeOf(value) == JSON_OBJECT) {
         for (member = Json_At(value, 0); member; member = Json_Next(member)) {
             const char *name = Json_Name(member) ? Json_Name(member) : "";
-            int edit = first_named(value, member) ? edit_index(project, table, written, name) : -1;
+            int which = pool_index(name);
+            int edit = -1, skip = 0;
+            if (first_named(value, member)) {
+                edit = edit_index(project, table, written, which >= 0 ? pool_names[which] : name);
+                if (which >= 0 && edit >= 0) {
+                    /* A second spelling of a pool already written is applied over it by the game: left out. */
+                    skip = done[which];
+                    done[which] = 1;
+                }
+            } else if (which >= 0 && done[which]) {
+                skip = 1;   /* another spelling of a pool just written: applied over it, so left out */
+            }
+            if (skip) continue;
             if (edit >= 0 && bodies[edit] && add_pool(&text, &inner, name, value, &project->pools[edit],
                                                      bodies[edit])) any = 1;
             else if (edit < 0) { add_member(&text, &inner, name, member); any = 1; }
@@ -401,7 +427,7 @@ static int add_duelist(JsonText *out, int *first, const char *written, const Jso
     }
     for (i = 0; table == TABLE_DROPS && pool_names[i]; i++) {
         int edit = edit_index(project, table, written, pool_names[i]);
-        if (edit < 0 || !bodies[edit]) continue;
+        if (edit < 0 || !bodies[edit] || done[i]) continue;
         if (Json_TypeOf(value) == JSON_OBJECT && Json_Member(value, pool_names[i])) continue;
         if (add_pool(&text, &inner, pool_names[i], NULL, &project->pools[edit], bodies[edit])) any = 1;
     }
@@ -415,21 +441,56 @@ static int add_duelist(JsonText *out, int *first, const char *written, const Jso
     return 1;
 }
 
-/* A whole table: its old opponents in place, new ones at the end; 0 when nothing is left of it. */
+/* The duelist a written name is an edit of, as it is on the disc, or NULL. */
+static const char *edited_duelist(const ModProject *project, int table, const char *written)
+{
+    int i;
+    for (i = 0; i < project->pool_count; i++) {
+        const ModProjectPool *edit = &project->pools[i];
+        if (edit->key && table_of(edit->key) == table && edit->duelist && same_name(project, written, edit->duelist))
+            return edit->duelist;
+    }
+    return NULL;
+}
+
+/* Whether an entry after `member` applies to `duelist`: "all" reaches every one, and another entry
+ * of its name applies over it (the game applies them in the file's order). */
+static int later_applies(const ModProject *project, const JsonValue *object, const JsonValue *member,
+                         const char *duelist)
+{
+    const JsonValue *each;
+    int after = 0;
+    for (each = Json_At(object, 0); each; each = Json_Next(each)) {
+        const char *name = Json_Name(each) ? Json_Name(each) : "";
+        if (each == member) { after = 1; continue; }
+        if (!after || !first_named(object, each)) continue;
+        if (strcmp(name, "all") == 0 || same_name(project, name, duelist)) return 1;
+    }
+    return 0;
+}
+
+/* A whole table: its old opponents in place, new ones at the end; 0 when nothing is left of it.
+ * When a duelist the editor wrote has an entry after its own that applies to it too ("all", or the
+ * same duelist again), the game would apply that one over what the editor wrote: so the edited entry
+ * is removed and appended at the end of the object, the others keeping their order and bytes. */
 static int add_table(JsonText *out, int *first, const char *key, const JsonValue *value, int table,
                      const ModProject *project, JsonDocument *const *bodies)
 {
-    JsonText text = {0};
+    JsonText text = {0}, held = {0};
     const JsonValue *member;
-    int i, inner = 1, any = 0;
+    int i, inner = 1, any = 0, held_first = 1, held_any = 0;
     JsonText_Add(&text, "{");
     if (Json_TypeOf(value) == JSON_OBJECT) {
         for (member = Json_At(value, 0); member; member = Json_Next(member)) {
             const char *name = Json_Name(member) ? Json_Name(member) : "";
+            const char *duelist = first_named(value, member) ? edited_duelist(project, table, name) : NULL;
             if (!first_named(value, member)) { /* a second spelling: the first is the one read */
                 add_member(&text, &inner, name, member);
                 any = 1;
-            } else if (duelist_edited(project, table, name)) {
+            } else if (duelist && later_applies(project, value, member, duelist)) {
+                /* Kept for the end, after the entry that would apply over it. */
+                held_any |= add_duelist(&held, &held_first, name, member, table, project, bodies);
+            } else if (duelist) {
                 if (add_duelist(&text, &inner, name, member, table, project, bodies)) any = 1;
             } else {
                 add_member(&text, &inner, name, member);
@@ -451,7 +512,13 @@ static int add_table(JsonText *out, int *first, const char *key, const JsonValue
         }
         if (add_duelist(&text, &inner, edit->duelist, NULL, table, project, bodies)) any = 1;
     }
+    if (held_any) {
+        if (any) JsonText_Add(&text, ",");
+        JsonText_Add(&text, held.text);
+        any = 1;
+    }
     JsonText_Add(&text, "}");
+    JsonText_Free(&held);
     if (!any) { JsonText_Free(&text); return 0; }
     add_comma(out, first);
     JsonText_String(out, key);

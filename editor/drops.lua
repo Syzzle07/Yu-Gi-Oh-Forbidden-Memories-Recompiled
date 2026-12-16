@@ -1,15 +1,18 @@
--- The drops of the mod open: the opponents on the left, one of their pools on the right.
-return function(app)
+-- The pools of the mod open: the opponents on the left, one of their pools on the right. `kind` is "drops" (the
+-- default: the three drop pools) or "decks" (the deck alone, which the game deals 40 cards from).
+return function(app, kind)
     local ui, w = app.ui, app.w
-    local opponent, pool, chosen = 1, "pow", nil
+    local decks = kind == "decks"
+    local opponent, pool, chosen = 1, decks and "deck" or "pow", nil
     local adding, search, found = false, "", {}
     local typed = {}   -- the weight field as it is being typed
     local screen = {}
 
-    local POOLS = {{key = "pow", title = "S/A-POW"}, {key = "bcd", title = "B/C/D"}, {key = "tec", title = "S/A-TEC"}}
+    local POOLS = decks and {{key = "deck", title = "Deck"}} or
+        {{key = "pow", title = "S/A-POW"}, {key = "bcd", title = "B/C/D"}, {key = "tec", title = "S/A-TEC"}}
 
     function screen.shown()
-        opponent, pool, chosen, adding, typed = 1, "pow", nil, false, {}
+        opponent, pool, chosen, adding, typed = 1, POOLS[1].key, nil, false, {}
         search, found = "", {}
         w:scroll_to("opponents", opponent)
     end
@@ -36,14 +39,38 @@ return function(app)
         local lines = {}
         local function line(keys, draw) lines[#lines + 1] = {keys = keys, draw = draw} end
 
-        line({}, function()
-            local button = (room - 2 * gap) // 3
-            for i, each in ipairs(POOLS) do
-                local mark = app.project:pool_changed(opponent, each.key) and " *" or ""
-                w:button("pool_" .. each.key, x + (i - 1) * (button + gap), y, button, each.title .. mark,
-                         {accent = each.key == pool})
+        -- A deck is one pool, so its buttons are only where the drops have several; the warning of a deck the
+        -- game would keep as it was goes in their place.
+        local fixed = decks and app.project:deck_read_only(opponent)
+        -- A fixed deck written down but not used by the game: the screen says so, and why.
+        local why = decks and not fixed and app.project:fixed_why(opponent) or nil
+        if not (decks and #POOLS == 1) then
+            line({}, function()
+                local button = (room - 2 * gap) // 3
+                for i, each in ipairs(POOLS) do
+                    local mark = app.project:pool_changed(opponent, each.key) and " *" or ""
+                    w:button("pool_" .. each.key, x + (i - 1) * (button + gap), y, button, each.title .. mark,
+                             {accent = each.key == pool})
+                end
+            end)
+        else
+            if fixed then
+                line({}, function()
+                    w:label(x, y, room, "This deck is fixed by the mod: 40 cards written down, so it is shown only.",
+                            app.colors.muted)
+                end)
+                line({}, function() w:label(x, y, room, "a fixed deck: edit it in mod.json", app.colors.muted) end)
+            else
+                line({}, function()
+                    if why then
+                        w:label(x, y, room, "The fixed deck is not used: " .. why .. "; the deck below is.",
+                                app.colors.muted)
+                    elseif app.project:deck_warning(opponent) then
+                        w:label(x, y, room, "The game keeps the old deck under 14 cards.", app.colors.muted)
+                    end
+                end)
             end
-        end)
+        end
         if adding then
             line({search = true}, function()
                 local tag = ui.text_width("Search") + 8 * u
@@ -53,7 +80,7 @@ return function(app)
                         {max = 30, keeps = true, placeholder = "A name or number"})
                 w:button("cancel_add", x + room - cancel, y, cancel, "Cancel")
             end)
-        else
+        elseif not fixed then
             line({weight = true}, function()
                 local tag = ui.text_width("Weight") + 8 * u
                 local text = chosen and (typed.weight or tostring(weight_of(chosen))) or ""
@@ -62,14 +89,16 @@ return function(app)
                         {digits = true, max = 5, placeholder = "Pick a card"})
             end)
         end
-        line({}, function()
-            if adding then return end
-            local button = (room - 2 * gap) // 3
-            w:button("add", x, y, button, "Add a card")
-            w:button("take_out", x + button + gap, y, button, "Take out", {disabled = chosen == nil})
-            w:button("reset_pool", x + 2 * (button + gap), y, button, "As on the disc",
-                     {disabled = not app.project:pool_changed(opponent, pool)})
-        end)
+        if not fixed then
+            line({}, function()
+                if adding then return end
+                local button = (room - 2 * gap) // 3
+                w:button("add", x, y, button, "Add a card")
+                w:button("take_out", x + button + gap, y, button, "Take out", {disabled = chosen == nil})
+                w:button("reset_pool", x + 2 * (button + gap), y, button, "As on the disc",
+                         {disabled = not app.project:pool_changed(opponent, pool)})
+            end)
+        end
         line({}, function()
             local list_height = math.max(height - y - gap, w.row)
             if adding then
@@ -82,8 +111,10 @@ return function(app)
                 for i, card in ipairs(cards) do at[card] = i end
                 w:list("drops", x, y, room, list_height, #cards, function(i)
                     local card = cards[i]
-                    return string.format("%03d  %s", card, app.project:disc(card).name),
-                           string.format("%d  %.1f%%", weight_of(card), weight_of(card) * 100 / 2048)
+                    local weight = weight_of(card)
+                    -- A fixed deck's counts are copies of the whole deck: no chance of a draw is weighed there.
+                    local right = fixed and tostring(weight) or string.format("%d  %.1f%%", weight, weight * 100 / 2048)
+                    return string.format("%03d  %s", card, app.project:disc(card).name), right
                 end, chosen and at[chosen])
             end
         end)
