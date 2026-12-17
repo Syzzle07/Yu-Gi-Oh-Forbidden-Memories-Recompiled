@@ -5,17 +5,25 @@ back, and the checks. On synthetic data:
 """
 import json
 import tempfile
-import tkinter as tk
 import unittest
-from tkinter import ttk
 from pathlib import Path
 from unittest import mock
 
-from fm_editor import art, card_icons, compat, frame_presets, manifest, pngio, text_presets, ui_frames, validate, variants
+from fm_editor import art, compat, frame_presets, manifest, pngio, text_presets, validate, variants
 from fm_editor.model import Project, replaced
 from fm_editor.pngio import Image
 from fm_editor.tests.test_data import fixture
-from fm_editor.tests.test_gui import GuiCase
+from fm_editor.tests.test_gui import GuiCase, tk
+
+# CI's lightweight Python has no Tk: the engine's tests run there, the tab's are skipped (GuiCase).
+try:
+    from tkinter import ttk
+
+    from fm_editor import card_icons, ui_frames
+except ModuleNotFoundError as problem:
+    if problem.name != "tkinter":
+        raise
+    ttk = card_icons = ui_frames = None
 
 
 def picture(width, height, color):
@@ -296,6 +304,7 @@ class VariantsTest(unittest.TestCase):
         manifest.save_mod(self.project, folder)
         self.assertFalse((folder / "frames/three.png").exists())
 
+    @unittest.skipIf(card_icons is None, "this Python has no Tk")
     def test_the_games_own_back_and_library_icon(self):
         columns, palettes = card_icons.FRAME_COLUMNS, card_icons.CARD_PALETTES
         right, foot = columns + card_icons.FRAME_COLUMN, columns + 2 * card_icons.FRAME_COLUMN
@@ -327,6 +336,7 @@ class VariantsTest(unittest.TestCase):
         self.assertIsNone(card_icons.library_icon(bytes(icons), 0))     # the monster's row has no color for it
         self.assertIsNone(card_icons.library_icon(b"short", 0))
 
+    @unittest.skipIf(card_icons is None, "this Python has no Tk")
     def test_the_games_own_frame(self):
         # The frame sheet: a pixel of index 1 at the top left of column 0, one at the right edge of the card (column 1),
         # and the palette of the monster frame (row 8) giving index 1 a color.
