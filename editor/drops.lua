@@ -104,7 +104,7 @@ return function(app, kind)
             if adding then
                 w:list("found", x, y, room, list_height, #found, function(i)
                     return string.format("%03d  %s", found[i], app.project:disc(found[i]).name)
-                end, found[1])
+                end, #found > 0 and 1 or nil)
             else
                 local cards = app.project:pool_cards(opponent, pool)
                 local at = {}

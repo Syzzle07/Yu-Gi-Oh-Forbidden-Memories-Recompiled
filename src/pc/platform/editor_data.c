@@ -4,6 +4,7 @@
 #include "platform.h"
 #include "pc/cards/cards.h"
 #include "pc/cards/cards_on_screen.h"
+#include "pc/cards/disc_equips.h"
 #include "pc/cards/disc_fusions.h"
 #include "pc/cards/disc_pools.h"
 #include "pc/cards/tables.h"
@@ -29,6 +30,8 @@
 #define PATH_SIZE 1200
 /* The fusion rules one Save writes: a pair at most per card of the disc. */
 #define FUSION_EDITS_MAX DISC_FUSION_LIST_MAX
+/* The equip entries one Save writes: an entry at most per equip card of the disc. */
+#define EQUIP_EDITS_MAX CARD_COUNT
 
 /* --- yfm.cards --------------------------------------------------------- */
 
@@ -44,7 +47,7 @@ static int cards_disc(lua_State *L)
     CardDiscFacts facts;
     char name[256];
     if (!Cards_DiscFacts(id, &facts) || !Cards_DiscNameUtf8(id, name, sizeof(name))) return 0;
-    lua_createtable(L, 0, 9);
+    lua_createtable(L, 0, 11);
     set_integer(L, "id", id);
     lua_pushstring(L, name);
     lua_setfield(L, -2, "name");
@@ -55,6 +58,12 @@ static int cards_disc(lua_State *L)
     set_integer(L, "attribute", facts.attribute);
     set_integer(L, "star1", facts.star1);
     set_integer(L, "star2", facts.star2);
+    /* The ids a card's rules may be written for too (tables.c Tables_Equip): a replaced card's
+     * base, and the card it plays as. The disc's own cards are their own: gCard_awBaseId and
+     * effect_ids hold what the mods on in this run say (cards.c), and a mod active must not leak
+     * into the mod being edited. */
+    set_integer(L, "base", id);
+    set_integer(L, "effect", id);
     return 1;
 }
 
@@ -105,7 +114,9 @@ static int fusions_disc(lua_State *L)
     lua_Integer limit = luaL_optinteger(L, 1, DISC_FUSION_LIST_MAX);
     int have = DiscFusions_Count();
     int max = limit < 0 ? 0 : limit > have ? have : (int)limit;
-    int *rows = max > 0 ? malloc((size_t)max * 3 * sizeof(*rows)) : NULL;
+    /* The buffer is a userdata of Lua's, so that it is freed even if Lua raises while the table is
+     * made (a table over a megabyte). The table comes after it, and is what is returned: the top. */
+    int *rows = max > 0 ? lua_newuserdatauv(L, (size_t)max * 3 * sizeof(*rows), 0) : NULL;
     int count = 0;
     lua_newtable(L);
     if (rows) {
@@ -118,7 +129,33 @@ static int fusions_disc(lua_State *L)
             }
             lua_rawseti(L, -2, i + 1);
         }
-        free(rows);
+    }
+    return 1;
+}
+
+/* --- yfm.cards.equips -------------------------------------------------- */
+
+/* The disc's equip table: a list of {equip, monster}, `limit` rows at most (all when nil),
+ * as DiscEquips_List gives them. Empty when the disc cannot be read. */
+static int equips_disc(lua_State *L)
+{
+    lua_Integer limit = luaL_optinteger(L, 1, DISC_EQUIP_LIST_MAX);
+    int have = DiscEquips_Count();
+    int max = limit < 0 ? 0 : limit > have ? have : (int)limit;
+    /* A userdata of Lua's, as in fusions_disc: nothing leaks if Lua raises. */
+    int *rows = max > 0 ? lua_newuserdatauv(L, (size_t)max * 2 * sizeof(*rows), 0) : NULL;
+    int count = 0;
+    lua_newtable(L);
+    if (rows) {
+        count = DiscEquips_List(rows, max);
+        for (int i = 0; i < count; i++) {
+            lua_createtable(L, 2, 0);
+            for (int j = 0; j < 2; j++) {
+                lua_pushinteger(L, rows[i * 2 + j]);
+                lua_rawseti(L, -2, j + 1);
+            }
+            lua_rawseti(L, -2, i + 1);
+        }
     }
     return 1;
 }
@@ -131,7 +168,8 @@ static int fusions_disc(lua_State *L)
  * not, and the game reads them in that order (tables.c read_pool_table, Json_At). The names whose value was a null
  * are in its metatable's `__null` (a set), since false is also how JSON false reaches Lua, and the game reads the
  * two differently (tables.c read_deck_entry: "fixed": false is a pool, a null drops the entry). Both are read by
- * editor/project.lua. */
+ * editor/project.lua. A member written twice keeps the first one's value and null mark, as Json_Member gives the
+ * first; `__order` lists the name each time it is written. */
 static void push_json(lua_State *L, const JsonValue *value)
 {
     const JsonValue *child;
@@ -150,14 +188,23 @@ static void push_json(lua_State *L, const JsonValue *value)
             push_json(L, child);
             lua_rawseti(L, -2, ++at);
         } else {
-            push_json(L, child);
-            lua_setfield(L, -2, Json_Name(child));
-            named++;
+            /* A member written twice: the game's Json_Member gives the FIRST one, so the later
+             * ones are not put over it. */
+            lua_pushstring(L, Json_Name(child));
+            lua_rawget(L, -2);
+            if (lua_isnil(L, -1)) {
+                lua_pop(L, 1);
+                push_json(L, child);
+                lua_setfield(L, -2, Json_Name(child));
+                named++;
+            } else {
+                lua_pop(L, 1);
+            }
         }
     }
     if (Json_TypeOf(value) == JSON_OBJECT && named > 0) {
         lua_newtable(L); /* the metatable */
-        lua_newtable(L); /* __order: the names, in the file's order */
+        lua_newtable(L); /* __order: the names, in the file's order, a repeated one too */
         at = 0;
         for (child = Json_At(value, 0); child; child = Json_Next(child)) {
             lua_pushstring(L, Json_Name(child));
@@ -165,11 +212,22 @@ static void push_json(lua_State *L, const JsonValue *value)
         }
         lua_setfield(L, -2, "__order");
         lua_newtable(L); /* __null: the names whose value is a null */
+        lua_newtable(L); /* the names put already: the first one of a name is the game's */
         for (child = Json_At(value, 0); child; child = Json_Next(child)) {
+            lua_pushstring(L, Json_Name(child));
+            lua_rawget(L, -2);
+            if (!lua_isnil(L, -1)) {
+                lua_pop(L, 1);
+                continue;
+            }
+            lua_pop(L, 1);
+            lua_pushboolean(L, 1);
+            lua_setfield(L, -2, Json_Name(child)); /* put[name] = true */
             if (Json_TypeOf(child) != JSON_NULL) continue;
             lua_pushboolean(L, 1);
-            lua_setfield(L, -2, Json_Name(child));
+            lua_setfield(L, -3, Json_Name(child)); /* __null[name] = true */
         }
+        lua_pop(L, 1); /* put */
         lua_setfield(L, -2, "__null");
         lua_setmetatable(L, -2);
     }
@@ -382,6 +440,19 @@ typedef struct SaveFusions {
     int removed_count, removed_room;
 } SaveFusions;
 
+/* One equip entry the script changed: its card, the place of its own entry in the file's list
+ * (`own_at`, 0 for none), and the entry to write as JSON text ("{}" with `present` 0: no entry
+ * for it). */
+typedef struct SaveEquip {
+    ModProjectEquip edit;
+    JsonText body;
+} SaveEquip;
+
+typedef struct SaveEquips {
+    SaveEquip *entries;
+    int count, room;
+} SaveEquips;
+
 static int fusion_card(lua_State *L, int index, const char *what)
 {
     lua_Integer id = lua_isinteger(L, index) ? lua_tointeger(L, index) : 0;
@@ -417,6 +488,77 @@ static int collect_fusions(lua_State *L)
         fusions->edits[fusions->count].result = lua_isnil(L, -1) ? 0 : fusion_card(L, -1, "a fusion's result");
         fusions->count++;
         lua_pop(L, 2);
+    }
+    return 0;
+}
+
+/* The cards of a JSON-ish Lua list, one number each, into `text`: "[a, b]". 0 when it is not a list. */
+static int add_card_list(lua_State *L, int index, JsonText *text)
+{
+    int first = 1;
+    if (!lua_istable(L, index)) return 0;
+    JsonText_Add(text, "[");
+    for (lua_Integer i = 1; i <= (lua_Integer)lua_rawlen(L, index); i++) {
+        lua_rawgeti(L, index, i);
+        if (!lua_isinteger(L, -1)) { lua_pop(L, 1); return 0; }
+        if (!first) JsonText_Add(text, ", ");
+        first = 0;
+        JsonText_Number(text, (long)lua_tointeger(L, -1));
+        lua_pop(L, 1);
+    }
+    JsonText_Add(text, "]");
+    return 1;
+}
+
+/* The equips the script changed: {{card =, add = {cards}, remove = {cards}}, ...}, or an entry
+ * with no add and no remove (it takes the file's entry for that card away). */
+static int collect_equips(lua_State *L)
+{
+    SaveEquips *equips = lua_touserdata(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    for (lua_Integer i = 1; i <= (lua_Integer)lua_rawlen(L, 2); i++) {
+        SaveEquip *entry;
+        int present = 0;
+        if (equips->count == equips->room) return luaL_error(L, "too many equips");
+        entry = &equips->entries[equips->count];
+        memset(entry, 0, sizeof(*entry));
+        lua_rawgeti(L, 2, i);
+        if (!lua_istable(L, -1)) return luaL_error(L, "an equip entry is a table");
+        lua_getfield(L, -1, "card");
+        entry->edit.card = fusion_card(L, -1, "an equip's card");
+        lua_pop(L, 1);
+        /* The place of the editor's own entry in the file's list (the script's own: it alone
+         * decides which entry is its own), 0 for none. */
+        lua_getfield(L, -1, "own_at");
+        entry->edit.own_at = lua_isinteger(L, -1) ? (int)lua_tointeger(L, -1) : 0;
+        if (entry->edit.own_at < 0) entry->edit.own_at = 0;
+        lua_pop(L, 1);
+        JsonText_Add(&entry->body, "{");
+        lua_getfield(L, -1, "add");
+        int wrote = 0;
+        if (!lua_isnil(L, -1)) {
+            JsonText_Add(&entry->body, "\"add\": ");
+            if (!add_card_list(L, -1, &entry->body)) return luaL_error(L, "an equip's add is a list of cards");
+            wrote = 1;
+            present = present || lua_rawlen(L, -1) > 0;
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "remove");
+        if (!lua_isnil(L, -1)) {
+            if (wrote) JsonText_Add(&entry->body, ", ");
+            JsonText_Add(&entry->body, "\"remove\": ");
+            if (!add_card_list(L, -1, &entry->body)) return luaL_error(L, "an equip's remove is a list of cards");
+            present = present || lua_rawlen(L, -1) > 0;
+        }
+        lua_pop(L, 1);
+        JsonText_Add(&entry->body, "}");
+        lua_pop(L, 1);
+        if (entry->body.failed) return luaL_error(L, "not enough memory");
+        /* No card in either list: the card's own entry is taken away, not written as
+         * {"card": E, "add": [], "remove": []} (mod_project.c add_equips). */
+        entry->edit.present = present;
+        entry->edit.body = entry->body.text ? entry->body.text : "{}";
+        equips->count++;
     }
     return 0;
 }
@@ -548,19 +690,24 @@ static int project_save(lua_State *L)
     static ModProjectPool edits[DUELISTS * 4];
     static ModProjectFusion fusion_edits[FUSION_EDITS_MAX];
     static int fusion_removed[FUSION_EDITS_MAX];
+    /* One more than the edits, as `fields` and `bodies`: the entry under construction on an error. */
+    static SaveEquip equip_entries[EQUIP_EDITS_MAX + 1];
+    static ModProjectEquip equip_edits[EQUIP_EDITS_MAX];
     SaveRequest request = {cards, fields, 0, CARD_COUNT};
     SavePools drops = {pools, bodies, 0, DUELISTS * 4};
     SaveFusions fusions = {fusion_edits, 0, FUSION_EDITS_MAX, fusion_removed, 0, FUSION_EDITS_MAX};
+    SaveEquips equips = {equip_entries, 0, EQUIP_EDITS_MAX};
     ModProject project = {.id = folder, .name = name, .cards = cards, .card_named = card_named,
                           .pools = edits, .same_duelist = same_duelist,
-                          .fusions = fusion_edits, .fusion_removed = fusion_removed};
+                          .fusions = fusion_edits, .fusion_removed = fusion_removed,
+                          .equips = equip_edits};
     JsonText out = {0};
     FILE *there;
     char *old = NULL;
     int status, ok = 0;
     for (int i = 0; i < DUELISTS * 4; i++) pools[i].present = 0;
     if (!manifest_path(L, path, folder)) return 2;
-    lua_settop(L, 5);
+    lua_settop(L, 6);
     lua_pushcfunction(L, collect_cards);
     lua_pushlightuserdata(L, &request);
     lua_pushvalue(L, 3);
@@ -577,6 +724,12 @@ static int project_save(lua_State *L)
         lua_pushvalue(L, 5);
         status = lua_pcall(L, 2, 0, 0);
     }
+    if (status == LUA_OK && !lua_isnil(L, 6)) {
+        lua_pushcfunction(L, collect_equips);
+        lua_pushlightuserdata(L, &equips);
+        lua_pushvalue(L, 6);
+        status = lua_pcall(L, 2, 0, 0);
+    }
     if (status == LUA_OK) {
         int count = 0;
         for (int i = 0; i < DUELISTS * 4; i++) {
@@ -590,6 +743,9 @@ static int project_save(lua_State *L)
         project.fusion_count = fusions.count;
         project.fusion_removed = fusions.removed;
         project.fusion_removed_count = fusions.removed_count;
+        for (int i = 0; i < equips.count; i++) equip_edits[i] = equips.entries[i].edit;
+        project.equips = equip_edits;
+        project.equip_count = equips.count;
         there = fopen(path, "rb");
         if (there) fclose(there);
         if (there && !(old = read_whole(path))) snprintf(why, sizeof(why), "mod.json cannot be read");
@@ -602,6 +758,7 @@ static int project_save(lua_State *L)
     }
     for (int i = 0; i <= request.count; i++) JsonText_Free(&fields[i]);
     for (int i = 0; i <= drops.count; i++) JsonText_Free(&bodies[i]);
+    for (int i = 0; i <= equips.count; i++) JsonText_Free(&equip_entries[i].body);
     JsonText_Free(&out);
     free(old);
     if (status != LUA_OK) return lua_error(L);
@@ -674,7 +831,8 @@ static int install_pools(lua_State *L)
 
 int EditorData_Install(lua_State *L)
 {
-    static const luaL_Reg cards[] = {{"disc", cards_disc}, {"fusions", fusions_disc}, {NULL, NULL}};
+    static const luaL_Reg cards[] = {{"disc", cards_disc}, {"fusions", fusions_disc}, {"equips", equips_disc},
+        {NULL, NULL}};
     static const luaL_Reg project[] = {
         {"id_used", project_id_used}, {"list", project_list}, {"play", project_play}, {"read", project_read}, {"save", project_save}, {NULL, NULL}
     };

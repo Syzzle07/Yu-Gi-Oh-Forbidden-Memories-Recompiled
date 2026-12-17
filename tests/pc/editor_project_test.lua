@@ -1,6 +1,7 @@
 -- Tests editor/project.lua without the game:
 -- ./tmp/luatest.exe tests/pc/editor_project_test.lua editor/project.lua editor/names.lua editor/pools.lua
-local project_path, names_path, pools_path, fusion_path = ...
+local paths = {...}
+local project_path, names_path, pools_path, fusion_path, equip_path, random_path = ...
 local Project, Names = dofile(project_path), dofile(names_path)
 local Pools = pools_path and dofile(pools_path)
 
@@ -21,7 +22,11 @@ local game = {count = #CARDS, disc = function(id)
 end}
 
 local function project(manifest) return Project.new(game, Names, "mods/x", "x", manifest) end
-local function size(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+local function size(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
 local function same(a, b)
     if type(a) ~= "table" or type(b) ~= "table" then return a == b end
     for key, value in pairs(a) do if not same(value, b[key]) then return false end end
@@ -597,7 +602,804 @@ local function decks_tests()
     assert(same(after_again:pool(1, "deck"), after_shown), "and deals what was shown")
 end
 
+-- --- equips ---------------------------------------------------------------
+--
+-- The disc's equip table is yfm.cards.equips, rows {equip, monster}; the mod's "equips" is
+-- the game's own list of entries (notes/gameplay-tables.md). Of this test's cards, 4 (Dark
+-- Hole) is an equip card: the others are monsters.
+
+local EQUIP_CARD = 4
+local DISC_EQUIPS = {{4, 1}, {4, 2}, {4, 3}, {4, 5}}
+local function disc_equips(limit)
+    local out = {}
+    for i = 1, math.min(#DISC_EQUIPS, limit or #DISC_EQUIPS) do out[i] = DISC_EQUIPS[i] end
+    return out
+end
+
+-- The test's cards with 4 an equip; `kinds` names others by type (a number) for a test of types, `bases`
+-- a card's base id (what Tables_Equip reads a card rule for too), and `pairs` the disc's equip table
+-- ({{equip, monster}, ...}) when a test needs another than DISC_EQUIPS.
+local function equipped(manifest, kinds, bases, pairs)
+    local function disc(id)
+        local card = game.disc(id)
+        -- A number is the card's type here (a type of a target's test); the disc's own card is not changed.
+        local base = bases and bases[id]
+        if id == EQUIP_CARD then return {name = card.name, type = Names.equip_type, base = base or id}
+        elseif kinds and kinds[id] then return {name = card.name, type = kinds[id], base = base or id}
+        elseif base then return {name = card.name, type = card.type, base = base}
+        end
+        return card
+    end
+    local source = {count = game.count + 5, disc = disc, equips = pairs and function() return pairs end or disc_equips}
+    return Project.new(source, Names, "mods/x", "x", manifest)
+end
+
+local function equip_fits(p, equip, monster) return p:equip_table()[equip] and p:equip_table()[equip][monster] end
+
+local function equip_tests()
+    local p = equipped()
+    assert(#p:equip_rows() == 4, "a row per disc pair, a repeated one once")
+    assert(equip_fits(p, 4, 1) == true and equip_fits(p, 4, 2) == true and equip_fits(p, 4, 3) == true and
+           equip_fits(p, 4, 5) == true, "each disc pair")
+    assert(equip_fits(p, 4, 6) == nil, "a pair the disc does not have is not said to fit")
+    assert(p:equip_name(1) == "Blue-eyes White Dragon", "a card by its name")
+    -- A row is "mod" only when a mod entry decided its answer: the disc's own pairs are not the mod's.
+    for _, row in ipairs(p:equip_rows()) do assert(not row.mod, "a disc pair the mod says nothing of: not mod") end
+
+    -- A pair the mod adds is its (marked), a disc pair it takes out no longer fits (so is no row), but the
+    -- removal is the mod's decision too.
+    local m = equipped({equips = {{card = 4, add = {6}, remove = {2}}}})
+    local marked = {}
+    for _, row in ipairs(m:equip_rows()) do marked[row.equip .. "/" .. row.monster] = row.mod end
+    assert(marked["4/6"] == true, "a pair the mod added is marked mod")
+    assert(marked["4/1"] == nil or marked["4/1"] == false, "a disc pair the mod left alone is not")
+    assert(marked["4/2"] == nil, "a pair the mod removed no longer fits, so is no row")
+    assert(m:equip_decided_by_mod(4, 2), "yet its answer is the mod's")
+    assert(not m:equip_decided_by_mod(4, 1), "and the untouched pair's is the disc's")
+
+    -- The mod says a disc pair fits again: the row is back, and marked.
+    local again = equipped({equips = {{card = 4, add = {2}}}})
+    local again_mod
+    for _, row in ipairs(again:equip_rows()) do if row.monster == 2 then again_mod = row.mod end end
+    assert(again_mod == true, "a disc pair the mod answers again is marked mod")
+
+    -- An add of a card the disc does not fit, a remove of one it does.
+    local q = equipped({equips = {{card = 4, add = {6}}}})
+    q:set_equip(4, 1, false)
+    assert(equip_fits(q, 4, 6) == true and equip_fits(q, 4, 1) == false, "the entry decides the pair")
+    assert(q:equip_changed(4, 6) and q:equip_changed(4, 1), "and the rows say so")
+    assert(not q:equip_changed(4, 2), "a pair it does not name is the disc's")
+    local edits = q:equip_edits()
+    assert(#edits == 1 and edits[1].card == 4, "one entry")
+    -- The file's own add of 6 is kept as it is, so the editor's entry holds only 1, taken out.
+    assert(#edits[1].add == 0 and #edits[1].remove == 1 and edits[1].remove[1] == 1,
+           "the removed card, the file's add of 6 left alone")
+
+    -- The entry the file already has is not written again: a mod just opened has nothing unsaved.
+    local same = equipped({equips = {{card = 4, add = {6}, remove = {1}}}})
+    assert(equip_fits(same, 4, 6) == true and equip_fits(same, 4, 1) == false, "the file's entry is the table")
+    assert(#same:equip_edits() == 0 and not same:unsaved(), "and nothing is written for it")
+
+    -- replace true fits only what the entry's add names, and a named card there is surer than it.
+    local r = equipped({equips = {{card = 4, replace = true, add = {1, 3}, remove = {2}}}})
+    assert(equip_fits(r, 4, 1) == true and equip_fits(r, 4, 2) == false and equip_fits(r, 4, 3) == true and
+           equip_fits(r, 4, 5) == false, "replace fits what is added, less the card named")
+    assert(#r:equip_rows() == 2, "two pairs fit")
+
+    -- A type is read by the game's own order, and within an entry a card is surer than a type.
+    local t = equipped({equips = {{card = 4, add = {"Warrior"}, remove = {1}}}}, {[1] = Names.types[3]})
+    assert(equip_fits(t, 4, 1) == false, "a card named beats the type of the same entry")
+
+    -- The latest entry that says anything decides, a type of a later entry over an earlier card.
+    local u = equipped({equips = {{card = 4, add = {2}}, {card = 4, add = {"Warrior"}}}}, {[3] = 3})
+    assert(equip_fits(u, 4, 2) == true and equip_fits(u, 4, 3) == true, "the later type entry decides")
+
+    -- An entry the editor cannot read stays in the file: not shown, and not written again.
+    local s = equipped({equips = {{card = "no such card", add = {2}}, {setting = "x", card = 4}}})
+    assert(#s:equip_edits() == 0, "nothing is written for a file the editor did not change")
+
+    -- The screen: a pair set and saved.
+    s:set_equip(4, 6, true)
+    assert(s:equip_changed(4, 6), "a new pair is a change")
+    assert(s:unsaved(), "and unsaved")
+    local writes = {}
+    s:save(function(folder, name, cards, drops, fusions, equips)
+        writes[#writes + 1] = {folder, name, cards, drops, fusions, equips}
+        return true
+    end)
+    assert(writes[1][6] and writes[1][6][1].card == 4 and writes[1][6][1].add[1] == 6, "the equips go with the cards")
+    assert(not s:unsaved() and #s:equip_edits() == 0, "after a save nothing is written again")
+
+    -- Taking a pair back to the disc's: the screen's entry gives the disc's answer (a later entry wins over the
+    -- saved one, which still adds 6), so the pair is the disc's at once.
+    s:set_equip(4, 6, nil)
+    assert(not s:equip_changed(4, 6), "the screen's entry gives the disc's answer")
+    -- Save: the own entry's add of 6 is overridden by the screen, and without that entry the disc already says 6
+    -- does not fit, so the pair is dropped: the own entry is emptied and taken away (defect 3).
+    local s_writes = {}
+    s:save(function(folder, name, cards, drops, fusions, equips) s_writes[#s_writes + 1] = equips return true end)
+    assert(#s_writes[1] == 1 and s_writes[1][1].card == 4 and #s_writes[1][1].add == 0 and
+           #s_writes[1][1].remove == 0, "the pair dropped from the editor's entry")
+    assert(not s:equip_changed(4, 6), "the entry written is the file's")
+    assert(#s:equip_edits() == 0, "and nothing more is written for it")
+    assert(s:written_equip(4) == nil, "the emptied own entry is gone from the file")
+    local s_again = {}
+    s:save(function(folder, name, cards, drops, fusions, equips) s_again[#s_again + 1] = equips return true end)
+    assert(#s_again[1] == 0, "a second Save writes the same file: nothing")
+
+    -- The own entry shrinks but stays: it holds two pairs, and one is taken back to the disc's.
+    local shrink = equipped({equips = {{card = 4, add = {6, 8}, remove = {}}}})
+    assert(equip_fits(shrink, 4, 6) == true and equip_fits(shrink, 4, 8) == true, "the own entry adds 6 and 8")
+    shrink:set_equip(4, 8, nil)
+    local shrink_edits = shrink:equip_edits()
+    assert(#shrink_edits == 1 and #shrink_edits[1].add == 1 and shrink_edits[1].add[1] == 6 and
+           #shrink_edits[1].remove == 0, "one pair left, the other dropped (the disc says 8 does not fit)")
+    shrink:save(function() return true end)
+    assert(equip_fits(shrink, 4, 6) == true and equip_fits(shrink, 4, 8) ~= true, "after Save: 6 fits, 8 does not")
+    assert(#shrink:equip_edits() == 0, "a second Save writes the same file: nothing more")
+
+    -- A rule matches the monster's base id too, and a rule of the equip's base or effect id is the equip's
+    -- (tables.c equip_rule, Tables_Equip): the editor reads them alike (defect 4).
+    local nb = equipped({equips = {{card = 4, add = {5}}}}, nil, {[6] = 5, [4] = 2})
+    assert(equip_fits(nb, 4, 6) == true, "a card rule matches the monster's base id")
+    assert(equip_fits(nb, 4, 6) == true, "and a rule of the equip is the equip's")
+    -- The rule speaks for the equip whose base it is, not for the base itself: a rule for 2 is 4's when 4's
+    -- base is 2, and a rule for 4 is not 2's (Tables_Equip reads a rule of the equip, its base and its effect).
+    assert(equip_fits(nb, 2, 6) == nil, "a rule of the equip is not its base's")
+    local nb2 = equipped({equips = {{card = 2, add = {6}}}}, {[2] = Names.equip_type}, {[4] = 2})
+    assert(equip_fits(nb2, 4, 6) == true, "a rule of the equip's base id is the equip's")
+    assert(equip_fits(nb2, 2, 6) == true, "and is its base's own")
+    -- The three readers agree for every pair: the table, the file's answer and the file's without the own entry.
+    for _, pair in ipairs({{4, 6}, {2, 6}, {4, 1}, {2, 1}, {4, 5}, {2, 5}}) do
+        local equip, monster = pair[1], pair[2]
+        local fits = equip_fits(nb2, equip, monster) == true
+        assert(fits == nb2:equip_file_answer(equip, monster),
+               "the table and the file agree on " .. equip .. "/" .. monster)
+        assert(fits == nb2:equip_answer_without(equip, monster, 0),
+               "the table and the file without the own entry agree on " .. equip .. "/" .. monster)
+    end
+
+    -- The mod's type of a card is the one read, not the disc's (Cards_Type): a card the mod makes an
+    -- equip is read as an equip, and a type rule matches the type the mod gives the monster (fix 4).
+    local made_equip = equipped({cards = {{replace = 2, type = "Equip"}}, equips = {{card = 2, add = {6}}}})
+    assert(equip_fits(made_equip, 2, 6) == true, "a card the mod makes an equip is an equip")
+    local made_type = equipped({cards = {{replace = 6, type = "Insect"}}, equips = {{card = 4, add = {"Insect"}}}},
+                               {[6] = Names.types[3]})
+    assert(equip_fits(made_type, 4, 6) == true, "a type rule matches the type the mod gives the monster")
+
+    -- The disc's answer is CardRules_Equip's formula (fix 5), one test for each branch of it:
+    --   as   = (a's type now is Equip and the disc type of its effect card is Equip) ? effect : 0
+    --   fits = (as or not kind_changed(a)) and not kind_changed(b) and disc_table[as or base(a)][base(b)]
+    local by_base = equipped(nil, {[2] = Names.equip_type}, {[2] = 4})
+    assert(by_base:disc_equips(2, 1) == true, "as = 0, 2 unchanged: the disc's table by base ids (4 fits 1)")
+    assert(by_base:disc_equips(2, 6) == false, "and no for a monster the table does not hold")
+    assert(by_base:equip_file_answer(2, 1) == true and by_base:equip_answer_without(2, 1, 0) == true,
+           "and the file's readers agree with it")
+    -- 2 is a monster on the disc, so its kind changed too: as alone is enough ("as or not kind_changed(a)").
+    local by_effect = equipped({cards = {{replace = 2, type = "Equip", effect = 4}}})
+    assert(by_effect:disc_equips(2, 5) == true, "as = 4: an equip playing as a disc equip fits what that one fits")
+    -- as reads the disc's type of the effect card (Cards_RetailType), not the mod's: 4 made a Magic stays an equip
+    -- for it.
+    local effect_changed = equipped({cards = {{replace = 2, type = "Equip", effect = 4}, {replace = 4, type = "Magic"}}})
+    assert(effect_changed:disc_equips(2, 5) == true, "as reads the disc's type of the effect card")
+    local changed_kind = equipped(nil, {[2] = Names.types[3]}, {[2] = 4})
+    assert(changed_kind:disc_equips(2, 1) == false, "as = 0 and 2's kind changed: out of the disc's table")
+    local changed_monster = equipped({cards = {{replace = 1, type = "Magic"}}})
+    assert(changed_monster:disc_equips(4, 1) == false, "the monster's kind changed: out of it too")
+    assert(changed_monster:disc_equips(4, 5) == true, "another monster is not")
+    local changed_as_monster = equipped({cards = {{replace = 2, type = "Equip", effect = 4},
+                                                 {replace = 1, type = "Magic"}}})
+    assert(changed_as_monster:disc_equips(2, 1) == false, "with as too, a changed monster is out")
+
+    -- A file entry the editor does not change is kept, and the game's answer for it is shown.
+    local v = equipped({equips = {{card = 4, add = {"Dragon"}}}})
+    local rows = v:equip_rows()
+    assert(#rows >= 3, "the disc's pairs are still there")
+
+    -- A type entry is not the editor's own: a Save that changes nothing else writes nothing for it (item 1).
+    local w = equipped({equips = {{card = 4, add = {"Dragon"}}}})
+    assert(#w:equip_edits() == 0, "a type entry is no edit")
+
+    -- An entry is the editor's own only if it has exactly card, add and remove, the card a number, and every
+    -- item of both lists a card number: a type entry, or one whose card is a text, is hand-written and stays.
+    local typed = equipped({equips = {{card = 4, add = {"Warrior"}, remove = {}}}})
+    assert(typed:written_equip(4) == nil, "a type entry is not the editor's own entry")
+    typed:set_equip(4, 6, true)
+    local typed_edits = typed:equip_edits()
+    assert(#typed_edits == 1 and #typed_edits[1].add == 1 and typed_edits[1].add[1] == 6,
+           "the type is not merged in as card 3: the new pair alone")
+    local text_card = equipped({equips = {{card = "4", add = {6}, remove = {}}}})
+    assert(text_card:written_equip(4) == nil, "a card written as a text is not the editor's own entry")
+    text_card:set_equip(4, 7, true)
+    local text_card_edits = text_card:equip_edits()
+    assert(#text_card_edits == 1 and #text_card_edits[1].add == 1 and text_card_edits[1].add[1] == 7,
+           "the hand-written add of 6 is not merged into: the new pair alone")
+    local odd = equipped({equips = {{card = 4, add = {0}, remove = {}}}})
+    assert(odd:written_equip(4) == nil, "a list item that is not a card is not the editor's own entry")
+    -- A key written twice (the file keeps both in __order) is never the editor's own entry: the game reads one,
+    -- the screen the other.
+    local twice = {card = 4, add = {2}, remove = {}}
+    setmetatable(twice, {__order = {"card", "add", "add", "remove"}})
+    twice.add = {3}
+    local doubled = equipped({equips = {twice}})
+    assert(doubled:written_equip(4) == nil, "an entry with a key twice is not the editor's own entry")
+
+    -- The own entry is the editor's only while it is the latest entry that can speak for the equip: a later one
+    -- of the same card, of its base or of its effect id -- whatever it is -- makes it no own entry (the game
+    -- reads the latest that says anything).
+    local late = equipped({equips = {{card = 4, add = {6}, remove = {}}, {card = 4, replace = true}}})
+    assert(late:written_equip(4) == nil, "a later entry of the card: no own entry")
+    local gated = equipped({settings = {{key = "x"}},
+                            equips = {{card = 4, add = {6}, remove = {}}, {card = 4, setting = "x", add = {7}}}})
+    assert(gated:written_equip(4) == nil, "a later gated entry: no own entry")
+    local unread = equipped({equips = {{card = 4, add = {6}, remove = {}}, {card = 4, bogus = 1}}})
+    assert(unread:written_equip(4) == nil, "a later entry of unknown keys: no own entry")
+    local other = equipped({equips = {{card = 4, add = {6}, remove = {}}, {card = 5, add = {7}}}})
+    assert(other:written_equip(4) == 1, "a later entry of another equip: still the own entry")
+    local based = equipped({equips = {{card = 4, add = {6}, remove = {}}, {card = 2, add = {7}}}}, nil, {[4] = 2})
+    assert(based:written_equip(4) == nil, "a later entry of the equip's base id: no own entry")
+    -- The real place: an unreadable entry first keeps its own, so the own entry is the 2nd of the file.
+    local placed = equipped({equips = {{bogus = 1}, {card = 4, add = {6}, remove = {}}}})
+    assert(placed:written_equip(4) == 2, "the own entry's place is the file's: " .. tostring(placed:written_equip(4)))
+    assert(placed.equip_file[1].at == 2, "and the readable entry keeps its real place")
+
+    -- Taking out a pair only the file added: the file's add stays, and a remove after it takes the pair away
+    -- (item 2). The entry is written with the pair in "remove", since adds are read first.
+    local y = equipped({equips = {{card = 4, add = {6}}}})
+    assert(equip_fits(y, 4, 6) == true, "the file adds 6")
+    y:set_equip(4, 6, false)
+    assert(equip_fits(y, 4, 6) == false, "the screen takes it out")
+    local y_edits = y:equip_edits()
+    local said = {}
+    for _, e in ipairs(y_edits) do said[#said + 1] = e.card .. " add " .. table.concat(e.add, ",") .. " remove " .. table.concat(e.remove, ",") end
+    assert(#y_edits == 1 and #y_edits[1].add == 0 and #y_edits[1].remove == 1 and y_edits[1].remove[1] == 6,
+           "written as a remove of 6: " .. table.concat(said, " "))
+    y:save(function() return true end)
+    local y_again = equipped({equips = {{card = 4, add = {6}}, y_edits[1]}})
+    assert(equip_fits(y_again, 4, 6) == false, "after Save and re-open the pair does not fit")
+
+    -- As on the disc of a pair the file changed: the disc's answer is written back (item 2).
+    local z = equipped({equips = {{card = 4, remove = {1}}}})
+    assert(equip_fits(z, 4, 1) == false, "the file removes 1, which the disc fits")
+    z:set_equip(4, 1, nil)
+    assert(equip_fits(z, 4, 1) == true, "the screen puts it back")
+    local z_edits = z:equip_edits()
+    assert(#z_edits == 1 and #z_edits[1].add == 1 and z_edits[1].add[1] == 1 and #z_edits[1].remove == 0,
+           "written as an add of 1")
+    z:save(function() return true end)
+    local z_again = equipped({equips = {{card = 4, remove = {1}}, z_edits[1]}})
+    assert(equip_fits(z_again, 4, 1) == true, "after Save and re-open the disc's answer")
+
+    -- A bonus-only entry is kept when its card is edited (item 3): nothing of it is rewritten.
+    local b = equipped({equips = {{card = 4, bonus = 300}}})
+    b:set_equip(4, 6, true)
+    local b_edits = b:equip_edits()
+    assert(#b_edits == 1 and #b_edits[1].add == 1 and b_edits[1].add[1] == 6, "one entry, the new pair")
+    assert(b:equip_file_answer(4, 1) == true, "the bonus entry says nothing of a fit: the disc's answer stays")
+
+    -- Within one entry of equal rank the last rule wins, as the game reads it (item 4): a card rule then a type
+    -- rule, for a monster of that type, is a remove.
+    local k = equipped({equips = {{card = 4, add = {6}, remove = {6}}}}, {[6] = Names.types[3]})
+    assert(equip_fits(k, 4, 6) == false, "the last of equals wins: does not fit")
+    -- The discriminating case: a type add and a card remove of the same entry, for a monster of the type -- the
+    -- card is the greater kind, so it wins whichever comes first.
+    local k2 = equipped({equips = {{card = 4, add = {"Warrior"}, remove = {6}}}}, {[6] = Names.types[3]})
+    assert(equip_fits(k2, 4, 6) == false, "the card remove wins over the type add")
+
+    -- A "replace" is rank 0 of its entry: a type or card of the same entry wins over it whatever the file's
+    -- order (review 3, defect 1: a card beats a type beats "replace").
+    local rank_replace = equipped({equips = {{card = 4, replace = true, add = {6}, remove = {"Warrior"}}}})
+    assert(equip_fits(rank_replace, 4, 6) == true and equip_fits(rank_replace, 4, 1) == false,
+           "a card add beats the replace, a replace beats the disc")
+    local rank_type = equipped({equips = {{card = 4, add = {6}, remove = {"Warrior"}}}}, {[6] = Names.types[3]})
+    assert(equip_fits(rank_type, 4, 6) == true, "a card add beats a type remove of the same entry, in either order")
+    local rank_type_first = equipped({equips = {{card = 4, remove = {"Warrior"}, add = {6}}}}, {[6] = Names.types[3]})
+    assert(equip_fits(rank_type_first, 4, 6) == true, "the same, the type first in the file")
+
+    -- A mod's "card_types" are types by id (review 3, defect 2): a declared type is read as its id, in a
+    -- target and as a card's type -- id 24, or an id the disc has, renamed.
+    local own_id = equipped({card_types = {types = {{id = 24, name = "Yokai"}}}, cards = {{replace = 6, type = "Yokai"}},
+                             equips = {{card = 4, add = {"Yokai"}}}})
+    assert(own_id:type_of(6) == 24 and equip_fits(own_id, 4, 6) == true, "a declared type is its id, in a card and a target")
+    local renamed_id = equipped({card_types = {types = {{id = 0, name = "Wyrm"}}}, equips = {{card = 4, add = {"Wyrm"}}}})
+    assert(renamed_id:type_of(1) == 0 and equip_fits(renamed_id, 4, 1) == true, "a renamed type is the disc id it renames")
+
+    local g = equipped({settings = {{key = "x"}}, equips = {{setting = "x", card = 4}}})
+    assert(#g:equip_edits() == 0, "a setting entry is no edit")
+    g:set_equip(4, 6, true)
+    local g_edits = g:equip_edits()
+    assert(#g_edits == 1 and g_edits[1].card == 4, "the edit is the editor's")
+    g:save(function() return true end)
+    assert(#g:equip_edits() == 0, "and is not written again")
+
+    -- A "setting" entry is a gate only as the game reads one (mods.c entry_used): a setting the mod declares
+    -- in its own mod.json, with no "value" or a number one. The four forms of review 2's defect 5.
+    local declares = {settings = {{key = "hard", type = "toggle"}}}
+    local function under(entry, extra)
+        local manifest = {settings = declares.settings, equips = {entry}}
+        for key, value in pairs(extra or {}) do manifest[key] = value end
+        return equipped(manifest)
+    end
+    -- 1. A "setting" the mod does not declare: the game warns and USES the entry, so it is read.
+    local undeclared = under({card = 4, add = {6}, setting = "no_such_setting"})
+    assert(equip_fits(undeclared, 4, 6) == true, "a setting the mod does not declare: the entry is used")
+    assert(undeclared:equip_note(4) == nil, "and it is no gate to note")
+    -- 2. An empty "setting": no gate either.
+    local empty = under({card = 4, add = {6}, setting = ""})
+    assert(equip_fits(empty, 4, 6) == true, "an empty setting: the entry is used")
+    -- 3. A "value" that is not a number: the game warns and uses it too.
+    local true_value = under({card = 4, add = {6}, setting = "hard", value = true})
+    assert(equip_fits(true_value, 4, 6) == true, "a value that is not a number: the entry is used")
+    -- 4. A declared setting whose "value" is a number: a gate, so its rule is not the table's, and the answer
+    -- shown before it (the disc's here) is noted.
+    local gate = under({card = 4, add = {6}, setting = "hard", value = 1})
+    assert(equip_fits(gate, 4, 6) ~= true, "a declared setting with a number value: gated, not applied")
+    assert(gate:equip_note(4) == "Another rule takes over while hard is set",
+           "and noted: " .. tostring(gate:equip_note(4)))
+    -- A gate before the shown answer is no note: the later entry wins anyway.
+    local gate_before = equipped({settings = declares.settings,
+                                  equips = {{card = 4, add = {6}, setting = "hard"}, {card = 4, remove = {6}}}})
+    assert(gate_before:equip_note(4) == nil, "a gate before the answer: no note")
+    -- A gate is never the editor's own entry, even when the game reads it as a gate: any entry with a "setting".
+    assert(gate:written_equip(4) == nil, "a gated entry is not the editor's own")
+    assert(undeclared:written_equip(4) == nil, "nor one with a setting that is no gate")
+    -- The null "setting" (push_json gives it as false, which is ~= nil) is no gate either: the game uses it.
+    local null_setting = under({card = 4, add = {6}, setting = false})
+    assert(equip_fits(null_setting, 4, 6) == true, "a null setting (false in Lua): the entry is used")
+
+    -- Idempotent: Save twice gives the same bytes (item 7). The file's add of 6 is kept as it is, so a Save that
+    -- changes nothing in the screen writes nothing of the equips.
+    local twice = equipped({equips = {{card = 4, add = {6}}}})
+    local writes = {}
+    local function save_twice()
+        twice:save(function(folder, name, cards, drops, fusions, equips)
+            writes[#writes + 1] = equips
+            return true
+        end)
+        return writes[#writes]
+    end
+    assert(#save_twice() == 0, "nothing changed, nothing written")
+    -- The pair the screen takes out is written once, and not again by the next Save.
+    twice:set_equip(4, 6, false)
+    local first = save_twice()
+    assert(#first == 1 and first[1].remove[1] == 6 and first[1].card == 4, "the pair taken out")
+    assert(#save_twice() == 0, "and nothing the second time")
+    -- The file the first Save made has the old entry and the editor's.
+    local reopened = equipped({equips = {{card = 4, add = {6}}, first[1]}})
+    assert(#reopened:equip_edits() == 0, "nothing more to write after a Save")
+
+    -- --- review 2: which card speaks for which ---
+    -- A mod card's "effect" is read as a card (number_of): a name counts, as the game reads it
+    -- (Cards_Reference), and it is one of the ids the card's rules are read for (effect_of, Tables_Equip).
+    local effect_name = equipped({cards = {{replace = 2, type = "Equip", effect = "Dark Hole"}},
+                                  equips = {{card = 4, add = {6}}}})
+    assert(effect_name:effect_of(2) == 4, "a mod \"effect\" by name is card 4: " ..
+           tostring(effect_name:effect_of(2)))
+    assert(equip_fits(effect_name, 2, 6) == true, "a rule of the card it plays as is its rule")
+    local effect_number = equipped({cards = {{replace = 2, type = "Equip", effect = 4}},
+                                    equips = {{card = 4, add = {6}}}})
+    assert(equip_fits(effect_number, 2, 6) == true, "a rule of the mod's effect id is its rule")
+
+    -- The own entry is the latest that can speak for the equip in either direction: a later entry of a
+    -- card that reads as the equip speaks for it too.
+    local back = equipped({cards = {{replace = 2, type = "Equip", effect = 4}},
+                           equips = {{card = 4, add = {6}, remove = {}}, {card = 2, remove = {1}}}})
+    assert(back:written_equip(4) == nil, "a later entry of a card that reads as the equip: no own entry")
+    -- A later entry of a card the disc does not have (a mod's copy) may read as the equip too: no own entry.
+    local copy_late = equipped({cards = {{copy = 4, key = "sword2"}},
+                                equips = {{card = 4, add = {6}, remove = {}}, {card = "x:sword2", remove = {6}}}})
+    assert(copy_late:written_equip(4) == nil, "a later entry of a mod's copy: no own entry")
+    -- A pair inherited from an equip edited in the same session can be taken out: 2 plays as 4, and when the
+    -- screen takes 4's pair out, a pair 2 inherited from it can be taken out of 2 too (defect 5).
+    local inherit = equipped({cards = {{replace = 2, type = "Equip", effect = 4}}, equips = {}})
+    assert(equip_fits(inherit, 2, 1) == true, "2 plays as 4: it inherits 4's pair of 1")
+    inherit:set_equip(4, 1, false)
+    assert(equip_fits(inherit, 2, 1) == false, "4's pair taken out, 2 no longer has it")
+    inherit:set_equip(2, 1, false)
+    assert(equip_fits(inherit, 2, 1) == false, "and 2's can be taken out too")
+    local inherit_edits = inherit:equip_edits()
+    local inherit_file = {}
+    for i, entry in ipairs(inherit_edits) do inherit_file[i] = {card = entry.card, add = entry.add, remove = entry.remove} end
+    local inherit_again = equipped({cards = {{replace = 2, type = "Equip", effect = 4}}, equips = inherit_file})
+    assert(equip_fits(inherit_again, 2, 1) == false, "after Save and re-open 2 does not fit 1: " .. #inherit_edits)
+
+    -- The disc's pairs are seeded for every equip through disc_equips' rule: a card playing as another
+    -- lists that one's monsters, and a monster is seeded for its base id too.
+    local played = equipped({cards = {{replace = 2, type = "Equip", effect = 4}}})
+    assert(equip_fits(played, 2, 1) == true, "an equip playing as 4 is seeded with 4's monsters")
+    local base_monster = equipped(nil, nil, {[6] = 5})
+    assert(equip_fits(base_monster, 4, 6) == true, "a monster is seeded for the base id the disc reads")
+
+    -- A card changed on the Cards tab: the file's entries are read again, so an entry of a card that is
+    -- no equip any more is no longer applied, and one of a card made an equip is.
+    local recard = equipped({equips = {{card = 4, add = {6}, remove = {}}}})
+    assert(equip_fits(recard, 4, 6) == true, "the file's entry fits 6")
+    recard:set(4, "type", Names.types[3])
+    assert(#recard.equip_file == 0, "an entry of a card that is no equip any more is not read")
+    assert(equip_fits(recard, 4, 6) ~= true, "and does not fit")
+    local made = equipped({equips = {{card = 2, add = {6}, remove = {}}}})
+    assert(#made.equip_file == 0, "an entry of a card that is no equip is not read")
+    made:set(2, "type", Names.equip_type)
+    assert(#made.equip_file == 1, "a card made an Equip: its entry is read again")
+    assert(equip_fits(made, 2, 6) == true, "and it fits")
+
+    -- A change pending for a card that stops being an Equip is not written and not shown, but kept:
+    -- the type given back brings it back.
+    local pending = equipped()
+    pending:set_equip(4, 6, true)
+    assert(equip_fits(pending, 4, 6) == true, "the change is shown while the card is an equip")
+    pending:set(4, "type", Names.types[3])
+    assert(equip_fits(pending, 4, 6) ~= true, "a card that is no equip shows none of its changes")
+    assert(#pending:equip_edits() == 0, "and none of it is written")
+    assert(#pending.equip_screen == 1, "but the change is kept")
+    pending:set(4, "type", Names.equip_type)
+    assert(equip_fits(pending, 4, 6) == true, "the type given back brings it back")
+    local pending_edits = pending:equip_edits()
+    assert(#pending_edits == 1 and pending_edits[1].add[1] == 6, "and it is written then")
+    -- The other way: a card that is no equip, made one, its change shown, then no equip again.
+    local kept_back = equipped({equips = {{card = 4, add = {2}}}})
+    kept_back:set_equip(4, 6, true)
+    kept_back:set(4, "type", Names.types[3])
+    kept_back:set(4, "type", Names.equip_type)
+    assert(equip_fits(kept_back, 4, 6) == true, "the kept change is there after the type is given back")
+    -- Save while it is no equip writes nothing of it, and the change is still pending after.
+    local saved_none = equipped()
+    saved_none:set_equip(4, 6, true)
+    saved_none:set(4, "type", Names.types[3])
+    local none_writes = {}
+    saved_none:save(function(folder, name, cards_, drops, fusions, equips_)
+        none_writes[#none_writes + 1] = equips_
+        return true
+    end)
+    assert(#(none_writes[1] or {}) == 0, "Save writes nothing of a card that is no equip")
+    assert(#saved_none.equip_screen == 1, "and the change is still pending")
+
+    -- The equip cards are every card whose type in the mod is Equip, not only the disc table's.
+    local listed = equipped({cards = {{replace = 2, type = "Equip"}, {replace = 3, type = "Equip"}}})
+    local has_card = {}
+    for _, id in ipairs(listed:equip_cards()) do has_card[id] = true end
+    assert(has_card[2] and has_card[3] and has_card[4], "every card whose type in the mod is Equip is listed")
+    assert(not has_card[1], "a card that is not an Equip is not")
+
+    -- --- review 2: the forms the game reads ---
+    -- "replace" is true for any number but 0, as Json_Bool reads it (tables.c: Json_Bool(..., 0)).
+    local replace_one = equipped({equips = {{card = 4, replace = 1, add = {6}}}})
+    assert(equip_fits(replace_one, 4, 1) == false, "replace: 1 is true, so a disc pair it does not add does not fit")
+    assert(equip_fits(replace_one, 4, 6) == true, "and what it adds does")
+    local replace_zero = equipped({equips = {{card = 4, replace = 0, add = {6}}}})
+    assert(equip_fits(replace_zero, 4, 1) == true, "replace: 0 is false, the disc pair stays")
+    -- A card written as text is a number only if it is all digits (Cards_Named, cards.c): no spaces,
+    -- signs, hex or decimals.
+    local text_card = equipped({equips = {{card = " 4 ", add = {6}}}})
+    assert(#text_card.equip_file == 0, "\" 4 \" names no card")
+    for _, text in ipairs({"+4", "0x4", "4.0", "4e0"}) do
+        local odd = equipped({equips = {{card = text, add = {6}}}})
+        assert(#odd.equip_file == 0, "\"" .. text .. "\" names no card")
+    end
+    local digits = equipped({equips = {{card = "4", add = {"5"}}}})
+    assert(#digits.equip_file == 1, "\"4\" names card 4")
+    -- A type target and a card's type resolve the mod's own types too ("card_types", cards.c), as
+    -- the Rituals tab's do (declared_types, type_of).
+    local own_type = equipped({card_types = {types = {{id = 24, name = "Yokai"}}},
+                               equips = {{card = 4, add = {"Yokai"}}}})
+    local fits_own = {}
+    for _, monster in ipairs(own_type:equip_monsters(4)) do fits_own[monster] = true end
+    assert(next(fits_own) ~= nil, "a type the mod declares is read in a target")
+    local renamed = equipped({card_types = {types = {{id = 0, name = "Wyrm"}}}, equips = {{card = 4, add = {"Wyrm"}}}})
+    assert(#renamed:equip_monsters(4) > 0, "a renamed type is read by its new name")
+    local not_monster = equipped({card_types = {types = {{id = 22, name = "Odd"}}},
+                                 equips = {{card = 4, add = {"Odd"}}}})
+    assert(#not_monster:equip_monsters(4) == #equipped():equip_monsters(4), "a declared name of a non-monster type id is no type")
+    -- A type text the mod declares is that type's id (defect 2 of review 3: "Yokai" is 24), so a card
+    -- given it is of that type, and a text nothing has is no type at all.
+    local declared_text = equipped({card_types = {types = {{id = 24, name = "Yokai"}}}, cards = {{replace = 4, type = "Yokai"}}})
+    assert(declared_text:type_of(4) == 24, "a declared type text is its id: " .. tostring(declared_text:type_of(4)))
+    assert(#declared_text:equip_cards() == 0, "so the card is no equip")
+    local unresolved = equipped({cards = {{replace = 4, type = "Nothing"}}})
+    assert(unresolved:type_of(4) == -1, "an unresolved type text is no type: " .. tostring(unresolved:type_of(4)))
+    assert(#unresolved:equip_cards() == 0, "so the card is no equip")
+
+    -- Only a change that can change an equip answer re-reads the equips (Project:touch): a name or attack typed
+    -- in does not, a type does.
+    local cheap = equipped({equips = {{card = 4, add = {6}}}})
+    cheap:equip_edits()
+    local reads = cheap.equip_reads or 0
+    cheap:set(4, "name", "Renamed")
+    cheap:set(4, "attack", 1234)
+    cheap:set(4, "level", 7)
+    assert((cheap.equip_reads or 0) == reads, "a name or attack change re-reads the equips")
+    cheap:set(4, "type", Names.types[3])
+    assert((cheap.equip_reads or 0) == reads + 1, "a type change does not re-read the equips")
+
+    -- The mixed file again, with the forms the game reads: replace as a number, targets by name.
+    local mixed_forms = equipped(
+        {card_types = {types = {{id = 24, name = "Yokai"}}},
+         equips = (function()
+             local list = {}
+             for i = 1, 60 do
+                 local kind = i % 5
+                 if kind == 0 then list[i] = {card = 4, add = {i % 10 + 1}}
+                 elseif kind == 1 then list[i] = {card = 4, replace = i % 3, add = {"Warrior"}}
+                 elseif kind == 2 then list[i] = {card = 3, replace = true}
+                 elseif kind == 3 then list[i] = {card = 2, add = {"Yokai"}}
+                 else list[i] = {card = 3, remove = {i % 10 + 1}} end
+             end
+             return list
+         end)(), [61] = {card = 6, add = {1}}},
+        {[1] = 1, [2] = 2, [5] = 1}, {[2] = 1, [5] = 4})
+    local function plain_forms(p, value)
+        if type(value) == "string" then
+            for i = 0, 23 do
+                if Names.types[i] and Names.types[i]:lower() == value:lower() then return "type", i end
+            end
+            for _, spec in ipairs((p.manifest_types or {})) do
+                if spec.name:lower() == value:lower() then return "type", spec.id end
+            end
+        end
+        return "card", value
+    end
+    mixed_forms.manifest_types = {{id = 24, name = "Yokai"}}
+    local function slow_forms(p, equip, monster)
+        local best
+        local ids = {equip, p:base_of(equip), p:effect_of(equip)}
+        local monster_type, base_monster = p:card(monster).type, p:base_of(monster)
+        for order, entry in ipairs(p.equip_items or {}) do
+            -- read_equips leaves out an entry whose card is not an equip card (equips[].card).
+            local mine = p:type_of(entry.card) == Names.equip_type
+            local of = false
+            for _, id in ipairs(ids) do if entry.card == id then of = true end end
+            if mine and of then
+                local rules = {}
+                local replace = entry.replace
+                if type(replace) == "number" and replace ~= 0 then replace = true end
+                if replace == true then rules[#rules + 1] = {kind = "any", allow = false} end
+                for _, pass in ipairs({{key = "add", allow = true}, {key = "remove", allow = false}}) do
+                    for _, value in ipairs(entry[pass.key] or {}) do
+                        local kind, target = plain_forms(p, value)
+                        rules[#rules + 1] = {kind = kind, target = target, allow = pass.allow}
+                    end
+                end
+                for _, rule in ipairs(rules) do
+                    local matches = rule.kind == "any" or (rule.kind == "type" and rule.target == monster_type) or
+                                    (rule.kind == "card" and (rule.target == monster or rule.target == base_monster))
+                    local rank = rule.kind == "card" and 2 or rule.kind == "type" and 1 or 0
+                    if matches and (not best or order > best.order or (order == best.order and rank >= best.rank)) then
+                        best = {order = order, rank = rank, allow = rule.allow}
+                    end
+                end
+            end
+        end
+        return best and best.allow
+    end
+    for equip = 1, mixed_forms.game.count do
+        for monster = 1, mixed_forms.game.count do
+            local slow_answer = slow_forms(mixed_forms, equip, monster)
+            if slow_answer ~= nil then
+                assert(equip_fits(mixed_forms, equip, monster) == slow_answer,
+                       "the forms agree with the slow one on " .. equip .. "/" .. monster)
+            end
+        end
+    end
+
+    -- written plainly here -- the latest entry that says anything decides; within it a card is surer than a
+    -- type, and a type than "replace", the last of equals (src/pc/cards/tables.c equip_rule). A rule of a card
+    -- is the rule of every equip that reads it (itself, its base, its effect: Tables_Equip).
+    local mixed = equipped(
+        {cards = {{replace = 3, type = "Equip"}, {replace = 2, type = "Equip", effect = 4}},
+         equips = (function()
+             local list = {}
+             for i = 1, 120 do
+                 local kind = i % 6
+                 if kind == 0 then list[i] = {card = 4, add = {i % 10 + 1}}
+                 elseif kind == 1 then list[i] = {card = 4, add = {"Warrior"}, remove = {2}}
+                 elseif kind == 2 then list[i] = {card = 3, replace = true}
+                 elseif kind == 3 then list[i] = {card = 4, replace = true, add = {1}}
+                 elseif kind == 4 then list[i] = {card = 2, add = {3}}
+                 else list[i] = {card = 3, add = {Names.types[1]}, remove = {i % 10 + 1}} end
+             end
+             return list
+         end)()},
+        {[1] = 1, [2] = 2, [5] = 1}, {[2] = 1, [5] = 4})
+    local function plain_target(value)
+        if type(value) == "string" then
+            for i = 0, 23 do
+                if Names.types[i] and Names.types[i]:lower() == value:lower() then return "type", i end
+            end
+        end
+        return "card", value
+    end
+    -- What the mixed file says of a pair, the slow way: every entry, every rule, no index.
+    local function slow(p, equip, monster)
+        local best
+        local ids = {equip, p:base_of(equip), p:effect_of(equip)}
+        local monster_type, base_monster = p:card(monster).type, p:base_of(monster)
+        for order, entry in ipairs(p.equip_items or {}) do
+            local mine = false
+            for _, id in ipairs(ids) do if entry.card == id then mine = true end end
+            if mine then
+                local rules = {}
+                if entry.replace == true then rules[#rules + 1] = {kind = "any", allow = false} end
+                for _, pass in ipairs({{key = "add", allow = true}, {key = "remove", allow = false}}) do
+                    for _, value in ipairs(entry[pass.key] or {}) do
+                        local kind, target = plain_target(value)
+                        rules[#rules + 1] = {kind = kind, target = target, allow = pass.allow}
+                    end
+                end
+                for _, rule in ipairs(rules) do
+                    local matches = rule.kind == "any" or (rule.kind == "type" and rule.target == monster_type) or
+                                    (rule.kind == "card" and (rule.target == monster or rule.target == base_monster))
+                    local rank = rule.kind == "card" and 2 or rule.kind == "type" and 1 or 0
+                    if matches and (not best or order > best.order or (order == best.order and rank >= best.rank)) then
+                        best = {order = order, rank = rank, allow = rule.allow}
+                    end
+                end
+            end
+        end
+        return best and best.allow
+    end
+    local said = 0
+    for equip = 1, mixed.game.count do
+        for monster = 1, mixed.game.count do
+            local fast, slow_answer = equip_fits(mixed, equip, monster), slow(mixed, equip, monster)
+            if slow_answer ~= nil then
+                said = said + 1
+                assert(mixed:equip_decided_by_mod(equip, monster), "a rule of the slow read is a mod answer: " ..
+                       equip .. "/" .. monster)
+                assert(fast == slow_answer, "the fast table is the slow one on " .. equip .. "/" .. monster .. ": " ..
+                       tostring(fast) .. " " .. tostring(slow_answer))
+            else
+                assert(not mixed:equip_decided_by_mod(equip, monster), "no rule of the slow read, no mod answer: " ..
+                       equip .. "/" .. monster)
+            end
+        end
+    end
+    assert(said > 0, "the mixed file says something")
+
+    -- --- review 5 ---
+    -- D1: a copy wanted out and its base wanted in, the copy first: the game reads an entry's adds before its
+    -- removes (tables.c read_equips), so the remove of the copy must be decided after the add of its base.
+    -- 7's base is 6: a card rule for 6 is a rule for 7 too.
+    local both = equipped({equips = {}}, nil, {[7] = 6})
+    assert(equip_fits(both, 4, 6) ~= true and equip_fits(both, 4, 7) ~= true, "neither 6 nor 7 fits at first")
+    both:set_equip(4, 7, false)
+    both:set_equip(4, 6, true)
+    local both_edits = both:equip_edits()
+    assert(#both_edits == 1 and #both_edits[1].add == 1 and both_edits[1].add[1] == 6 and
+           #both_edits[1].remove == 1 and both_edits[1].remove[1] == 7,
+           "the add of 6 and the remove of 7, which reads it: " .. #both_edits .. " entries")
+    local both_writes = {}
+    both:save(function(folder, name, cards, drops, fusions, equips)
+        both_writes[#both_writes + 1] = equips
+        return true
+    end)
+    local both_again = equipped({equips = both_writes[1]}, nil, {[7] = 6})
+    assert(equip_fits(both_again, 4, 6) == true and equip_fits(both_again, 4, 7) == false,
+           "both hold after Save: 6 fits, 7 does not")
+
+    -- D2: a cycle with a stale own entry. 1 plays as 2 and 2 plays as 1, and the file has an own entry of 2
+    -- adding 4. 1 is edited first (4 in), then 2 (4 too): 2's entry is rewritten, so its old one is gone from
+    -- the list Save writes. Computing 1's entry while 2's OLD entry is still in the list reads 4 as already
+    -- there, and then 2's entry -- the only one left saying 4 -- is emptied: 4 stops fitting.
+    local cycle = equipped({cards = {{replace = 1, effect = 2}, {replace = 2, effect = 1}},
+                           equips = {{card = 2, add = {4}, remove = {}}}}, {[2] = Names.equip_type}, nil, {{1, 4}})
+    assert(equip_fits(cycle, 1, 4) == true and equip_fits(cycle, 2, 4) == true, "the file's entry of 2 adds 4")
+    cycle:set_equip(1, 4, true)
+    cycle:set_equip(2, 4, true)
+    local cycle_writes = {}
+    cycle:save(function(folder, name, cards, drops, fusions, equips)
+        cycle_writes[#cycle_writes + 1] = equips
+        return true
+    end)
+    local cycle_again = equipped({cards = {{replace = 1, effect = 2}, {replace = 2, effect = 1}},
+                                  equips = cycle_writes[1]}, {[2] = Names.equip_type}, nil, {{1, 4}})
+    assert(equip_fits(cycle_again, 1, 4) == true and equip_fits(cycle_again, 2, 4) == true,
+           "both still fit 4 after Save: 2's entry says it: " .. #(cycle_writes[1] or {}) .. " entries")
+
+    -- D2 again, the ids: 3 and 6 read as each other (6's base is 3): ids(3) is {3}, ids(6) is {6,3}. 3's add of
+    -- 6 is written first, and then 6's entry must see it -- 6 reads as 3, so 3's entry is 6's too: a remove of 6
+    -- in 6's entry is read after it, and 6 does not fit, while 3 still does (3 reads as 3, not 6).
+    local ids_cycle = equipped({equips = {}}, {[3] = Names.equip_type, [6] = Names.equip_type}, {[6] = 3})
+    assert(#ids_cycle:equip_ids(3) == 1 and ids_cycle:equip_ids(3)[1] == 3, "ids(3) is {3}")
+    assert(#ids_cycle:equip_ids(6) == 2 and ids_cycle:equip_ids(6)[1] == 6 and ids_cycle:equip_ids(6)[2] == 3,
+           "ids(6) is {6, 3}")
+    ids_cycle:set_equip(3, 6, true)
+    ids_cycle:set_equip(6, 6, false)
+    local ids_writes = {}
+    ids_cycle:save(function(folder, name, cards, drops, fusions, equips)
+        ids_writes[#ids_writes + 1] = equips
+        return true
+    end)
+    local ids_again = equipped({equips = ids_writes[1]}, {[3] = Names.equip_type, [6] = Names.equip_type}, {[6] = 3})
+    assert(equip_fits(ids_again, 3, 6) == true and equip_fits(ids_again, 6, 6) == false,
+           "after Save 3 fits 6, 6 does not: " .. #(ids_writes[1] or {}) .. " entries")
+
+    -- D3 is a limit, not a fix: a 3-cycle of cards that read as each other (1 plays as 2, 2 as 3, 3 as 1) has
+    -- no order of entries that holds every edit -- each entry is the later one for the next card, and the last
+    -- is the first's. The order search is gone. What the screen shows is the real answer of the file Save
+    -- writes, at once: before Save the projected file's, after Save the reopened project's, the same one. No
+    -- pair is lost silently.
+    local function three_cards()
+        return {{replace = 1, effect = 2}, {replace = 2, effect = 3}, {replace = 3, effect = 1}}
+    end
+    local three_kinds = {[1] = Names.equip_type, [2] = Names.equip_type, [3] = Names.equip_type}
+    local function same_answers(a, b)
+        for equip = 1, #a do
+            for monster = 1, #a[equip] do if a[equip][monster] ~= b[equip][monster] then return false end end
+        end
+        return true
+    end
+    local function answers(p)
+        local out = {}
+        for equip = 1, p.game.count do
+            out[equip] = {}
+            for monster = 1, p.game.count do out[equip][monster] = equip_fits(p, equip, monster) == true end
+        end
+        return out
+    end
+    local three = equipped({cards = three_cards(), equips = {}}, three_kinds)
+    three:set_equip(1, 1, true)
+    three:set_equip(2, 1, false)
+    three:set_equip(3, 1, false)
+    local shown = answers(three)
+    assert(same_answers(shown, answers(equipped({cards = three_cards(), equips = three:equip_projected()}, three_kinds))),
+           "the screen shows the file's answer before Save")
+    local three_writes = {}
+    three:save(function(folder, name, cards, drops, fusions, equips)
+        three_writes[#three_writes + 1] = equips
+        return true
+    end)
+    local three_again = equipped({cards = three_cards(), equips = three_writes[1]}, three_kinds)
+    assert(same_answers(shown, answers(three_again)), "and after Save the reopened project's, the same")
+    assert(not (equip_fits(three_again, 1, 1) == true and equip_fits(three_again, 2, 1) == false and
+                equip_fits(three_again, 3, 1) == false),
+           "the cycle does not hold all three edits: a documented limit")
+
+    -- The order Save writes is the same every time: two Saves of the same edits on fresh projects write the
+    -- same entries, in the same order (equip_order sorts its ids, never pairs()' order).
+    local function cycle_entries()
+        local each = equipped({cards = three_cards(), equips = {}}, three_kinds)
+        each:set_equip(1, 1, true)
+        each:set_equip(2, 1, false)
+        each:set_equip(3, 1, false)
+        local writes = {}
+        each:save(function(folder, name, cards, drops, fusions, equips)
+            writes[#writes + 1] = equips
+            return true
+        end)
+        return writes[1]
+    end
+    local function entries_text(entries)
+        local out = {}
+        for i, entry in ipairs(entries or {}) do
+            out[i] = entry.card .. " +" .. table.concat(entry.add, ",") .. " -" .. table.concat(entry.remove, ",")
+        end
+        return table.concat(out, " ")
+    end
+    local first_text, second_text = entries_text(cycle_entries()), entries_text(cycle_entries())
+    assert(first_text == second_text, "two Saves of the same edits write the same: " .. first_text .. " / " .. second_text)
+
+    -- A nil edit is kept nil, and Save resolves it: the disc's answer when it writes, not when it was made.
+    -- Disc equip 1 fits 4; 1 made a Dragon, 4 set back to the disc (nil), then an Equip again: at Save the pair
+    -- is the disc's, so nothing is written and 1 fits 4. Resolved at the edit, the nil was the Dragon's answer
+    -- (false), and a remove of 4 was written.
+    local late = equipped({equips = {}}, {[1] = Names.equip_type}, nil, {{1, 4}})
+    assert(equip_fits(late, 1, 4) == true, "the disc equip 1 fits 4")
+    late:set(1, "type", "Dragon")
+    late:set_equip(1, 4, nil)
+    late:set(1, "type", Names.equip_type)
+    local late_writes = {}
+    late:save(function(folder, name, cards, drops, fusions, equips)
+        late_writes[#late_writes + 1] = equips
+        return true
+    end)
+    assert(#(late_writes[1] or {}) == 0, "nothing is written: the nil is the disc's answer at Save")
+    assert(equip_fits(late, 1, 4) == true, "and 1 fits 4")
+end
+
 for _, test in ipairs({test1, test2, test3, test4, test5, test6, test7, test8, test9}) do test() end
 if pools_path then drops_tests() decks_tests() end
 if fusion_path then fusion_tests() end
+if equip_path then equip_tests() end
 print("editor project: ok")
+-- The random comparison, in this same run (dofile: same folder). It finds its file by this one's.
+if random_path then dofile(random_path)(Project, Names) end

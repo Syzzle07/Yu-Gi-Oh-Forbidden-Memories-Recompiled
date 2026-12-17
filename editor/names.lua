@@ -10,5 +10,6 @@ local names = {
         [0] = "None", "Mars", "Jupiter", "Saturn", "Uranus", "Pluto", "Neptune", "Mercury", "Sun", "Moon", "Venus",
     },
     first_magic = 20, -- the types from here on are no monster's
+    equip_type = 23,  -- the type of an equip card
 }
 return names

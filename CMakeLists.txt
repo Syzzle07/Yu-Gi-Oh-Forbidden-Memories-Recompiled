@@ -811,7 +811,8 @@ if(BUILD_TESTING)
     add_test(NAME pc_editor_widgets COMMAND memories_lua_script_test tests/pc/editor_widgets_test.lua
         editor/widgets.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_project COMMAND memories_lua_script_test tests/pc/editor_project_test.lua
-        editor/project.lua editor/names.lua editor/pools.lua editor/fusions.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        editor/project.lua editor/names.lua editor/pools.lua editor/fusions.lua editor/equips.lua
+        tests/pc/editor_random_test.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_screens COMMAND memories_lua_script_test tests/pc/editor_screens_test.lua editor/
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_pools COMMAND memories_lua_script_test tests/pc/editor_pools_test.lua editor/pools.lua
@@ -819,7 +820,7 @@ if(BUILD_TESTING)
     # The editor's Save end to end: its Lua project through the real C writer (editor_data.c, mod_project.c).
     add_executable(memories_editor_save_test tests/pc/editor_save_test.c src/pc/platform/editor_data.c
         src/pc/mods/mod_project.c src/pc/mods/json_write.c src/pc/mods/json.c src/pc/platform/paths.c
-        src/pc/cards/disc_fusions.c ${MEMORIES_LUA_LIBRARY})
+        src/pc/cards/disc_fusions.c src/pc/cards/disc_equips.c ${MEMORIES_LUA_LIBRARY})
     target_include_directories(memories_editor_save_test PRIVATE src)
     target_compile_definitions(memories_editor_save_test PRIVATE _POSIX_C_SOURCE=200809L)
     target_link_libraries(memories_editor_save_test PRIVATE m)
@@ -927,6 +928,13 @@ if(BUILD_TESTING)
         target_compile_options(memories_disc_fusions_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME pc_disc_fusions COMMAND memories_disc_fusions_test)
+    # The disc's equip table (src/pc/cards/disc_equips.c), read from fixture bytes.
+    add_executable(memories_disc_equips_test tests/pc/disc_equips_test.c src/pc/cards/disc_equips.c)
+    target_include_directories(memories_disc_equips_test PRIVATE src)
+    if(NOT MSVC)
+        target_compile_options(memories_disc_equips_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME pc_disc_equips COMMAND memories_disc_equips_test)
     # The test includes cards.c and relies on --gc-sections to drop the parts
     # that need the game and renderer. ELF linkers resolve symbols after GC;
     # the PE linker reports them before it, so this test is ELF-only.

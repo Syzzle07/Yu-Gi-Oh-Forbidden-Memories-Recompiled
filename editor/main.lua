@@ -23,12 +23,13 @@ local screens = {
     drops = drops(app),
     decks = drops(app, "decks"),
     fusions = ui.include("fusions.lua")(app),
+    equips = ui.include("equips.lua")(app),
 }
 local screen = "mods"
 
--- The screens of a mod, its cards, drops, decks and fusions, switched between in the bar.
+-- The screens of a mod -- its cards, drops, decks, fusions and equips -- switched between in the bar.
 local TABS = {{name = "cards", title = "Cards"}, {name = "drops", title = "Drops"}, {name = "decks", title = "Decks"},
-              {name = "fusions", title = "Fusions"}}
+              {name = "fusions", title = "Fusions"}, {name = "equips", title = "Equips"}}
 
 -- The pools the editor works with: the game's disc and names, the editor's own arithmetic (pools.lua).
 local Pools = ui.include("pools.lua")

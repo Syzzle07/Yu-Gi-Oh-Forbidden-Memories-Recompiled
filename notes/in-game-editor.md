@@ -82,6 +82,87 @@ What it does, and what it writes:
   the disc has 5297 rows. `yfm.cards.fusions` allocates for the rows the disc has, not for the limit. A rule the editor
   cannot read (a card not on the disc, a malformed `"with"`) is left in the file and not shown.
 
+## The Equips tab
+
+What it does, and what it writes:
+
+- It shows the disc's equip table with the mod's `"equips"` entries applied over it, as the game does: on the left
+  the equip cards (`yfm.cards.equips`, `src/pc/cards/disc_equips.c`, plus any card the mod's entries name), each with
+  how many monsters it fits, and a search by monster name or number; on the right the monsters the chosen equip fits,
+  each pair a mod entry decided marked "mod" (a disc pair the mod says nothing of is not). **Add a monster** opens a
+  picker (a search and the disc's cards it finds), **Take it out** stops the chosen equip fitting the chosen monster,
+  and **As on the disc** takes the mod's change to that pair back.
+- The rule order is `Tables_Equip`'s (`src/pc/cards/tables.c`): each entry is one order, and within it a card rule is
+  surer than a type rule, and a type rule than `"replace"`; the latest entry that says anything about a pair decides.
+  An entry's `"add"` rules are read before its `"remove"` ones, as `read_equips` reads them. `"replace": true` makes an
+  equip fit every monster.
+- The disc's table is read as `Duel_CheckEquip` reads it: `{u16 equip, u16 count, u16 monsters[count]}` records until
+  an equip of 0, the first record of an equip winning (a later one is never reached), monsters past the disc's cards
+  dropped.
+- Other mods' rules are not shown: the tab is this mod's table over the disc's, not every installed mod's (as on Drops
+  and Fusions).
+- Save never rewrites or removes an entry the file has: they stay as they are, byte for byte. The screen's changes go
+  into one own entry per equip card, `{"card": E, "add": [monsters], "remove": [monsters]}`, placed after every
+  other entry of that card: a later entry wins (`Tables_Equip`), so it is the one that decides.
+- That entry is the card's old own entry -- the last entry of the card with exactly `"card"`, `"add"` and `"remove"`,
+  written by an earlier Save or by hand -- with the screen's changes merged into it. A pair wanted to fit goes in
+  `"add"`, one wanted not to fit in `"remove"` (an entry's adds are read before its removes, so a remove is how a pair
+  another entry added is taken out). Pairs the other entries and the disc already answer as wanted are dropped. When
+  nothing is left, the own entry is removed.
+- An entry counts as the editor's own (so Save replaces it, and its pairs are the ones the screen merges into) only
+  when it is exactly what the editor writes: its members are `"card"`, `"add"` and `"remove"`, each once, its card is
+  a plain card number (not a name or a string), and each of the two lists holds plain card numbers only. And no
+  later entry may speak for the card: not one of the card itself, nor of its base id or of the card it plays as
+  (`Tables_Equip` reads a rule for all of them), whatever that entry is -- gated, unreadable, with unknown keys --
+  since the game takes the latest entry that says anything. Anything else stays as the file has it.
+- A card the mod turns into an equip counts as an equip card too (`Cards_Type`, not the disc's type): its entry is
+  read as an equip's, as the game reads it, and the tab lists it.
+- A rule under one of the mod's settings (`"setting"`, with no `"value"` or a number one the mod declares in its
+  `mod.json`) is a gate: the game applies it only while the setting has its value, which the editor cannot read, so
+  it is not shown as an answer, and the equip it comes after is noted ("Another rule takes over while ... is set").
+- The mod's own types count: a `"card_types"` name of a monster type id is read as a type, in a target and as a
+  card's type, as the game knows it (`Cards_TypeNamed`).
+- A card's `"effect"` (the card it plays as, `Cards_EffectId`) is kept apart from the card's fields: the tab reads
+  it for the equip's rules and base table, but the Cards tab's "As on the disc" and its changed mark ignore it,
+  since the Cards tab edits none of it.
+- Save writes the own entries in an order that makes the screen's answers hold: an equip that plays as another
+  edited one comes after it, so its entry is the later and wins.
+- A Save writes nothing for a card that is no Equip any more (its type changed on the Cards tab), and the tab
+  shows nothing of it then, but the change is kept: giving the type back brings it back. What a Save leaves is
+  the file's entries as they were, less the own entries it replaced, plus one own entry per equip card with a
+  change (none for a card that is no Equip).
+- Kept byte for byte, as the file has them: every entry of `"equips"` that is not the editor's own (a type entry, one
+  with a `"setting"`, a bare bonus entry, a hand-written add, one naming a card the editor cannot place), an
+  `"equips"` given as a file name, a second `"equips"` member, and every other key of `mod.json`.
+
+Proved end to end on the built game (offscreen window, the editor driven by `MEMORIES_SDL_SCRIPT`): the script made a
+mod, opened Equips, picked Legendary Sword (301), took out Swamp Battleguard (12) and added Kuriboh (58) through the
+picker, and saved. `mod.json`:
+
+```
+{
+    "id": "my-mod",
+    "name": "My Mod",
+    "version": "1.0",
+    "cards": [],
+    "equips": [{"card": 301, "add": [58], "remove": [12]}]
+}
+```
+
+Then a duel through the control channel with that mod and without it, the monster on the field and the equip in hand,
+played on it, its ATK and DEF read before and after (`gone` is the equip taking the monster off the field, which is
+what the game does when the pairing is refused; `-` is the monster never found):
+
+```
+equip 301 (Legendary Sword) played on:
+   58 Kuriboh              without it  : ATK 300 -> gone  DEF 200 -> gone  (equip modifier +0)
+   58 Kuriboh              with the mod: ATK 300 -> 800  DEF 200 -> 700  (equip modifier +500)
+   12 Swamp Battleguard    without it  : ATK 1800 -> 2300  DEF 1500 -> 2000  (equip modifier +500)
+   12 Swamp Battleguard    with the mod: ATK 1800 -> gone  DEF 1500 -> gone  (equip modifier +0)
+```
+
+With the mod the added pairing raises ATK by the disc's +500 and the taken-out one does not; without it, the reverse.
+
 ## The plan
 
 Each step ends with the FM Editor still working and able to open what this one saves.
@@ -92,9 +173,9 @@ Each step ends with the FM Editor still working and able to open what this one s
    it opens and starts the first mod on it. A touch on the card itself, opening the editor from it, is what is left.
 3. **Drops**: the opponents' pools. The proof is our own `mods/drop-missing-cards`, made again with this editor alone.
    Done: Drops is a second screen, `editor/drops.lua` (`yfm.pools` in `editor_data.h`).
-4. **Fusions, equips, rituals and the opponents' decks**, then the duelists. Fusions is done
-   (`editor/fusions.lua`, below), and so are the decks (`editor/drops.lua` with `kind = "decks"`: the deck is one pool,
-   weighted or fixed, shown and saved as the drops are); equips, rituals and the duelists are what is left.
+4. **Fusions, equips, rituals and the opponents' decks**, then the duelists. Fusions, equips and the decks are done
+   (`editor/fusions.lua` and `editor/equips.lua`, below; the decks are `editor/drops.lua` with `kind = "decks"`: the
+   deck is one pool, weighted or fixed, shown and saved as the drops are); rituals and the duelists are what is left.
 5. **New cards and pictures**.
 6. **The map**, edited on the map.
 7. **The desktop editor goes** once every screen of it has its place here. Its checks and its importer of modded discs
@@ -111,7 +192,7 @@ keys and the on-screen keyboard, and the game stands still behind it. Its screen
 | File | What it is |
 |---|---|
 | `editor/main.lua` | the functions the game calls, the bar at the top, the questions |
-| `editor/mods.lua`, `editor/cards.lua`, `editor/drops.lua`, `editor/fusions.lua` | the screens (Decks is `drops.lua` with `kind = "decks"`) |
+| `editor/mods.lua`, `editor/cards.lua`, `editor/drops.lua`, `editor/fusions.lua`, `editor/equips.lua` | the screens (Decks is `drops.lua` with `kind = "decks"`) |
 | `editor/project.lua` | one mod being edited: the disc's cards with its changes over them |
 | `editor/widgets.lua` | buttons, lists and text fields |
 | `editor/names.lua` | the disc's names of types, attributes and stars |
