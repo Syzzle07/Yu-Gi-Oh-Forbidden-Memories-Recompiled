@@ -248,6 +248,73 @@ done:
     if (read) Json_Free(read);
 }
 
+/* Merges `old` with some equip edits and compares the text with `expected` (not merged again: an edit's own_at
+ * is a place in `old`'s list, which the list the merge writes does not keep). */
+/* Merges `old` with some equip edits and compares the text with `expected`, then merges again with the
+ * edits as the script gives them after the first merge: own_at the place of the entry just written (the last
+ * of the new list), 0 for one that wrote nothing. It proves a second merge changes nothing. */
+static void check_equips(const char *what, const char *old, const ModProjectEquip *equips, int equip_count,
+                         const char *expected)
+{
+    ModProject project = {0};
+    JsonText out = {0}, again = {0};
+    char why[256] = "", error[256];
+    JsonDocument *read = NULL;
+    ModProjectEquip written[16];
+    const JsonValue *list;
+    int i;
+    project.id = "mod";
+    project.card_named = named;
+    project.same_duelist = same_duelist;
+    project.equips = equips;
+    project.equip_count = equip_count;
+    if (!ModProject_Merge(old, &project, &out, why, sizeof why)) {
+        printf("FAIL %s: refused (%s)\n", what, why);
+        failures++;
+    } else if (!out.text || strcmp(out.text, expected) != 0) {
+        printf("FAIL %s:\n--- got ---\n%s\n--- want ---\n%s\n", what, out.text ? out.text : "(null)", expected);
+        failures++;
+    } else {
+        read = Json_Parse(out.text, error, sizeof error);
+        list = read ? Json_Member(Json_Root(read), "equips") : NULL;
+        for (i = 0; i < equip_count && i < 16; i++) {
+            written[i] = equips[i];
+            written[i].own_at = 0;
+            if (equips[i].present && list) written[i].own_at = Json_Count(list);
+        }
+        project.equips = written;
+        if (!ModProject_Merge(out.text, &project, &again, why, sizeof why) ||
+            strcmp(again.text, out.text) != 0) {
+            printf("FAIL %s: merging again changed the text\n--- first ---\n%s\n--- again ---\n%s\n", what,
+                   out.text, again.text ? again.text : "(null)");
+            failures++;
+        }
+        if (read) Json_Free(read);
+    }
+    JsonText_Free(&again);
+    JsonText_Free(&out);
+}
+
+/* Whether a merge with equip edits is refused, with a reason. */
+static void refuse_equips(const char *what, const char *old, const ModProjectEquip *equips, int equip_count)
+{
+    ModProject project = {0};
+    JsonText out = {0};
+    char why[256] = "";
+    project.id = "mod";
+    project.card_named = named;
+    project.same_duelist = same_duelist;
+    project.equips = equips;
+    project.equip_count = equip_count;
+    if (ModProject_Merge(old, &project, &out, why, sizeof why)) {
+        printf("FAIL %s: accepted\n", what);
+        failures++;
+    } else if (!why[0]) {
+        printf("FAIL %s: no reason\n", what);
+        failures++;
+    }
+    JsonText_Free(&out);
+}
 
 int main(void)
 {
@@ -626,6 +693,78 @@ int main(void)
                     "{\"decks\": {\"Kaiba\": {\"Sonic Maid\": 30}, \"all\": {\"Summoned Skull\": 10}}}", edit, 1,
                     "{\n    \"decks\": {\n        \"all\": {\"Summoned Skull\": 10},\n        \"Kaiba\": "
                     "{\"replace\": true, \"Sonic Maid\": 100}\n    }\n}\n");
+    }
+    {
+        /* The equips are the file's list with the editor's entries after it: an entry the editor does
+         * not know, a "setting", a bare bonus entry, a type entry -- all stay as they were -- and the
+         * editor's entry of a card goes last, where the game reads it after them. */
+        static const ModProjectEquip set[] = {
+            { 20, 1, "{\"add\": [12], \"remove\": [13]}", 0 },
+            { 21, 0, "{}", 0 },
+        };
+        /* "Dark Energy" is card 21 on this test's disc names. */
+        check_equips("the file's entries kept, the editor's after them",
+                     "{\"id\": \"m\", \"equips\": [{\"card\": 20, \"add\": [5], \"setting\": \"x\"}, "
+                     "{\"card\": 21, \"add\": [6]}, {\"bonus_if\": {\"Dragon\": 300}}]}",
+                     set, 2,
+                     /* Not one line: the list is past json_write.c's ONE_LINE_MAX (110 code points), so it is
+                      * written a member a line, as any long array is. */
+                     "{\n    \"id\": \"m\",\n    \"equips\": [\n        {\"card\": 20, \"add\": [5], \"setting\": \"x\"},\n"
+                     "        {\"card\": 21, \"add\": [6]},\n        {\"bonus_if\": {\"Dragon\": 300}},\n"
+                     "        {\"card\": 20, \"add\": [12], \"remove\": [13]}\n    ]\n}\n");
+        /* Its own entry -- the one the script names by own_at (the 1st of the list) -- is left out, and the
+         * editor's is written at the end, not twice. */
+        static const ModProjectEquip own_first[] = { { 20, 1, "{\"add\": [12], \"remove\": [13]}", 1 } };
+        check_equips("the editor's entry is replaced, not duplicated",
+                     "{\"id\": \"m\", \"equips\": [{\"card\": 20, \"add\": [7], \"remove\": []}, "
+                     "{\"card\": 20, \"add\": [5]}]}",
+                     own_first, 1,
+                     "{\n    \"id\": \"m\",\n    \"equips\": [{\"card\": 20, \"add\": [5]}, "
+                     "{\"card\": 20, \"add\": [12], \"remove\": [13]}]\n}\n");
+        /* And one of a card with no edit now is the file's: it stays, as it was. */
+        static const ModProjectEquip no_edits[] = { { 0, 0, NULL, 0 } };
+        check_equips("the editor's entry of a card no longer edited stays",
+                     "{\"id\": \"m\", \"equips\": [{\"card\": 20, \"add\": [7], \"remove\": []}]}",
+                     no_edits, 0,
+                     "{\n    \"id\": \"m\",\n    \"equips\": [{\"card\": 20, \"add\": [7], \"remove\": []}]\n}\n");
+        /* A hand-written entry that is only a card add is not the editor's: it stays. */
+        check_equips("a hand-written add alone stays",
+                     "{\"id\": \"m\", \"equips\": [{\"card\": 20, \"add\": [5]}]}",
+                     set, 1,
+                     "{\n    \"id\": \"m\",\n    \"equips\": [{\"card\": 20, \"add\": [5]}, "
+                     "{\"card\": 20, \"add\": [12], \"remove\": [13]}]\n}\n");
+        static const ModProjectEquip new_list[] = { { 20, 1, "{\"add\": [\"Dragon\"], \"remove\": []}", 0 } };
+        check_equips("a new list", "{\"id\": \"m\"}", new_list, 1,
+                     "{\n    \"id\": \"m\",\n    \"equips\": [{\"card\": 20, \"add\": [\"Dragon\"], \"remove\": []}]\n}\n");
+        check_equips("an equip added to a mod that has cards", "{\"id\": \"m\", \"cards\": []}", new_list, 1,
+                     "{\n    \"id\": \"m\",\n    \"cards\": [],\n    \"equips\": [{\"card\": 20, \"add\": [\"Dragon\"], "
+                     "\"remove\": []}]\n}\n");
+        /* The entries the editor did not change stay byte for byte, a setting among them. */
+        static const ModProjectEquip none[] = { { 0, 0, NULL, 0 } };
+        check_equips("a list given as a file is kept untouched", "{\"equips\": \"equips.json\"}", none, 0,
+                     "{\n    \"equips\": \"equips.json\"\n}\n");
+        check_equips("a second list is kept as it is",
+                     "{\"equips\": [{\"card\": 20, \"add\": [5]}], \"equips\": [{\"card\": 20, \"add\": [6]}]}",
+                     none, 0,
+                     "{\n    \"equips\": [{\"card\": 20, \"add\": [5]}],\n    \"equips\": [{\"card\": 20, \"add\": [6]}]\n}\n");
+        refuse_equips("a list given as a file, with an edit", "{\"equips\": \"equips.json\"}", new_list, 1);
+        /* The body collect_equips (editor_data.c) builds for an equip the screen changed:
+         * {"add": [...], "remove": [...]}, the card the entry's own. It was once written
+         * without the members' names ({[12], [13]}), and the save failed: what the merge
+         * makes of that text is checked too, so it is never accepted again. */
+        static const ModProjectEquip screen_body[] = { { 20, 1, "{\"add\": [12], \"remove\": [13]}", 0 } };
+        check_equips("the body the editor's save builds", "{\"id\": \"m\"}", screen_body, 1,
+                     "{\n    \"id\": \"m\",\n    \"equips\": [{\"card\": 20, \"add\": [12], \"remove\": [13]}]\n}\n");
+        static const ModProjectEquip keyless[] = { { 20, 1, "{[12], [13]}", 0 } };
+        refuse_equips("an entry body without its members' names", "{}", keyless, 1);
+        static const ModProjectEquip bad_body[] = { { 20, 1, "[1]", 0 } };
+        refuse_equips("a body that is not an object", "{}", bad_body, 1);
+        static const ModProjectEquip bad_card[] = { { 723, 1, "{}", 0 } };
+        refuse_equips("a card past the disc's", "{}", bad_card, 1);
+        static const ModProjectEquip none_card[] = { { 0, 1, "{}", 0 } };
+        refuse_equips("no card", "{}", none_card, 1);
+        static const ModProjectEquip bad_json[] = { { 20, 1, "{", 0 } };
+        refuse_equips("a body that is not JSON", "{}", bad_json, 1);
     }
     if (failures) {
         printf("%d failure(s)\n", failures);

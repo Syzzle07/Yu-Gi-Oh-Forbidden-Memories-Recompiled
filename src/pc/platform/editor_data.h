@@ -8,15 +8,21 @@
  *                                   it, whatever mods this run has; types, attributes and stars are numbers
  *   yfm.cards.on_screen             the card the game shows as the editor opens (1 to 722, a mod's card by its
  *                                   base), or nil for none (cards_on_screen.h)
+ *   yfm.cards.fusions(limit)        the disc's fusion rules, one {low, high, result} a pair, a pair's first record
+ *                                   winning (disc_fusions.h)
+ *   yfm.cards.equips(limit)          the disc's equip pairs, one {equip, monster}, an equip's first record being
+ *                                   the one the game reads (disc_equips.h)
  *   yfm.project.list()              the mods in the player's own mods folder: {{id =, name =, folder =}, ...}
  *   yfm.project.id_used(id)         whether a mod of this run, the player's or the game's own, has that id
  *   yfm.project.read(folder)        a mod's mod.json as tables and values, or nil and why
- *   yfm.project.save(folder, name, cards, drops)
+ *   yfm.project.save(folder, name, cards, drops, fusions, equips)
  *                                   writes the cards into the mod's mod.json (mod_project.h), making the mod when there
  *                                   is none (`name` is then needed; nil keeps the one it has): `cards` is {[id] = {field = value}}, all the fields the mod is to have
  *                                   for each card named. `drops` (or nil) is {[opponent] = {pow = edit, bcd = edit, tec = edit}}:
  *                                   a pool's {[card id] = weight, replace = true|nil}, and an empty table takes the pool
- *                                   away. true, or nil and why
+ *                                   away. `fusions` (or nil) is {{with = {A, B}, result = C or nil}, {remove = C}, ...},
+ *                                   `equips` (or nil) {{card = E, add = {cards}, remove = {cards}}, ...}, an entry with
+ *                                   neither add nor remove taking the file's entry for E away. true, or nil and why
  *
  *   yfm.pools.count                 the disc's 39 opponents
  *   yfm.pools.names                 their disc names by id (1 to 39), as mods write them: "Simon Muran"

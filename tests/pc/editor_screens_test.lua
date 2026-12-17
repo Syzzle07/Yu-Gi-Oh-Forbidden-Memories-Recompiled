@@ -23,10 +23,12 @@ function ui.close() closed = true end
 function ui.include(name) return dofile(folder .. name) end
 
 local cards = {count = 30, on_screen = nil}
+local card_types = {}   -- the type of some cards, the disc's otherwise: card 4 is an equip
 function cards.disc(id)
     return {id = id, name = id == 7 and "Kuriboh" or "Card " .. id, attack = 1000, defense = 500,
-            level = 4, type = 3, attribute = 1, star1 = 1, star2 = 2}
+            level = 4, type = card_types[id] or 3, attribute = 1, star1 = 1, star2 = 2}
 end
+card_types[4] = dofile(folder .. "names.lua").equip_type
 
 -- Two opponents, their pools small, so an edit of one can be worked out exactly. Simon Muran's deck has the
 -- 16 cards the game deals one from; Teana's 10, under its 14, which the screen warns of.
@@ -49,6 +51,14 @@ function cards.fusions(limit)
     return out
 end
 
+-- The disc's equip table, as yfm.cards.equips gives it: pairs {equip, monster}. Card 4 is an equip.
+local disc_equips = {{4, 1}, {4, 2}, {4, 3}, {4, 5}}
+function cards.equips(limit)
+    local out = {}
+    for i = 1, math.min(#disc_equips, limit or #disc_equips) do out[i] = disc_equips[i] end
+    return out
+end
+
 local project = {}
 function project.list() return mods end
 function project.id_used() return false end
@@ -57,9 +67,9 @@ function project.read(name)
     if manifest then return manifest end
     return nil, "cannot read " .. name
 end
-function project.save(name, title, changed, drops, fusions)
+function project.save(name, title, changed, drops, fusions, equips)
     if save_fails then return nil, "disk full" end
-    saved[#saved + 1] = {folder = name, name = title, cards = changed, drops = drops, fusions = fusions}
+    saved[#saved + 1] = {folder = name, name = title, cards = changed, drops = drops, fusions = fusions, equips = equips}
     return true
 end
 function project.play(name)
@@ -458,6 +468,48 @@ check("8h. the fusions screen draws whole at 960 and at 640", function()
         draw(width, 720)
         for _, text in ipairs({"Cards", "Drops", "Fusions", "First card", "Second card", "Result card",
                               "Add fusion", "Take out", "As on the disc", "Save", "001  Card 1 + Card 2"}) do
+            assert(has(text), width .. ": " .. text .. " is drawn whole")
+        end
+    end
+end)
+
+-- --- equips ---------------------------------------------------------------
+
+-- The Equips tab: an equip card chosen on the left, the monsters it fits on the right.
+check("8j. an equip card gains a monster it does not fit, and loses one, through the screen and saved", function()
+    local colors = dofile(folder .. "widgets.lua").colors
+    start()
+    create_mod("My Mod 2!")
+    press("Equips")
+    press("004  Card 4")                     -- the equip card
+    assert(has("001  Card 1"), "the disc's monsters are listed")
+    press("Add a monster")
+    press("A name or number")
+    type("card 6")
+    press("006  Card 6")
+    assert(has("006  Card 6"), "the new monster is listed")
+    press("001  Card 1")
+    press("Take it out")
+    assert(not has("001  Card 1"), "the disc monster is gone")
+    assert(button_of("Take it out").color == colors.disabled, "Take it out is off: nothing is chosen")
+    press("Save")
+    assert(#saved == 1, "saved once")
+    local entries = saved[1].equips
+    assert(entries and #entries == 1 and entries[1].card == 4, "one entry")
+    assert(#entries[1].add == 1 and entries[1].add[1] == 6, "the added monster")
+    assert(#entries[1].remove == 1 and entries[1].remove[1] == 1, "the removed one")
+    assert(not saved[1].fusions or next(saved[1].fusions) == nil, "nothing else written")
+end)
+
+check("8k. the equips screen draws whole at 960 and at 640", function()
+    for _, width in ipairs({960, 640}) do
+        start()
+        create_mod("My Mod 2!")
+        press("Equips")
+        press("004  Card 4")
+        draw(width, 720)
+        for _, text in ipairs({"Cards", "Drops", "Fusions", "Equips", "Add a monster", "Take it out",
+                              "As on the disc", "Save", "001  Card 1"}) do
             assert(has(text), width .. ": " .. text .. " is drawn whole")
         end
     end

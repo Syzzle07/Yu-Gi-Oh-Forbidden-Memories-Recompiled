@@ -432,6 +432,7 @@ static int add_duelist(JsonText *out, int *first, const char *written, const Jso
         if (add_pool(&text, &inner, pool_names[i], NULL, &project->pools[edit], bodies[edit])) any = 1;
     }
     JsonText_Add(&text, table == TABLE_DECKS ? "" : "}");
+    if (text.failed) out->failed = 1;
     if (!any) { JsonText_Free(&text); return 0; }
     add_comma(out, first);
     JsonText_String(out, written);
@@ -518,6 +519,7 @@ static int add_table(JsonText *out, int *first, const char *key, const JsonValue
         any = 1;
     }
     JsonText_Add(&text, "}");
+    if (text.failed) out->failed = 1;
     JsonText_Free(&held);
     if (!any) { JsonText_Free(&text); return 0; }
     add_comma(out, first);
@@ -645,12 +647,89 @@ static int add_fusions(JsonText *out, int *first, const JsonValue *value, const 
         }
     }
     JsonText_Add(&text, "]");
+    if (text.failed) out->failed = 1;
     if (!value && inner) { /* nothing was there and nothing was edited */
         JsonText_Free(&text);
         return 0;
     }
     add_comma(out, first);
     JsonText_String(out, "fusions");
+    JsonText_Add(out, ": ");
+    JsonText_Add(out, text.text ? text.text : "[]");
+    JsonText_Free(&text);
+    return 1;
+}
+
+/* --- equips --------------------------------------------------------------- */
+
+static int equips_edited(const ModProject *project)
+{
+    return project->equip_count > 0;
+}
+
+/* One entry the editor set, as the game reads it: its card first, then its members. */
+static void add_equip_entry(JsonText *out, int *first, const ModProjectEquip *edit, const JsonValue *body)
+{
+    const JsonValue *member;
+    int inner = 1;
+    add_comma(out, first);
+    JsonText_Add(out, "{\"card\": ");
+    JsonText_Number(out, edit->card);
+    if (body && Json_Count(body) > 0) {
+        JsonText_Add(out, ", ");
+        /* The members of the parsed body, not its text: what it is, not how the script wrote it. */
+        for (member = Json_At(body, 0); member; member = Json_Next(member))
+            add_member(out, &inner, Json_Name(member) ? Json_Name(member) : "", member);
+        JsonText_Add(out, "}");
+    } else {
+        /* No members: an entry with "add" and "remove" empty still is the editor's own, so
+         * that the next Save knows to replace it. */
+        JsonText_Add(out, ", \"add\": [], \"remove\": []}");
+    }
+}
+
+/* The "equips" list: every old entry as it was, less the own entries the editor's rules name
+ * (own_at, the script's: the place in this list of the entry the editor wrote), then one entry
+ * per rule the script gives, at the end (the game takes the last entry that says anything,
+ * tables.c equip_rule). A rule with an empty body is a removal: nothing is written in its place.
+ * 0 when there is nothing to write (no old list and no edit). */
+static int add_equips(JsonText *out, int *first, const JsonValue *value, const ModProject *project,
+                      JsonDocument *const *equip_docs)
+{
+    JsonText text = {0};
+    const JsonValue *entry;
+    int inner = 1, i, any = 0, at = 0;
+    const JsonValue *entries = Json_TypeOf(value) == JSON_ARRAY ? value : NULL;
+    JsonText_Add(&text, "[");
+    for (entry = Json_At(entries, 0); entry; entry = Json_Next(entry)) {
+        int own = 0;
+        at++;
+        for (i = 0; i < project->equip_count; i++) own = own || project->equips[i].own_at == at;
+        if (own) {
+            /* The editor's own entry: written at the end instead (or not at all, when
+             * nothing is left of it). */
+            any = 1; /* its list stays, even when nothing is written in it */
+            continue;
+        }
+        /* Not the editor's own entry: as it was, byte for byte. */
+        add_element(&text, &inner, entry);
+        any = 1;
+    }
+    for (i = 0; i < project->equip_count; i++) {
+        const ModProjectEquip *edit = &project->equips[i];
+        /* Nothing left of the rule: its own entry is gone, and no entry takes its place. */
+        if (!edit->present) continue;
+        add_equip_entry(&text, &inner, edit, equip_docs[i] ? Json_Root(equip_docs[i]) : NULL);
+        any = 1;
+    }
+    JsonText_Add(&text, "]");
+    if (text.failed) out->failed = 1;
+    if (!value && !any) {
+        JsonText_Free(&text);
+        return 0;
+    }
+    add_comma(out, first);
+    JsonText_String(out, "equips");
     JsonText_Add(out, ": ");
     JsonText_Add(out, text.text ? text.text : "[]");
     JsonText_Free(&text);
@@ -671,7 +750,7 @@ static void add_missing_tables(JsonText *out, int *first, const ModProject *proj
 
 int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, char *why, size_t why_size)
 {
-    JsonDocument *old_doc = NULL, *merged_doc = NULL, **docs = NULL, **bodies = NULL;
+    JsonDocument *old_doc = NULL, *merged_doc = NULL, **docs = NULL, **bodies = NULL, **equip_docs = NULL;
     const JsonValue *root = NULL, *cards = NULL, *member;
     Entry *entries = NULL;
     Item *items = NULL;
@@ -679,13 +758,16 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
     char error[256], message[320];
     int count = project && project->count > 0 ? project->count : 0;
     int pool_count = project && project->pool_count > 0 ? project->pool_count : 0;
-    int entry_count = 0, item_count = 0, i, j, has_cards = 0, ok = 0, first, any_fields = 0, fusions_present = 0;
+    int equip_count = project && project->equip_count > 0 ? project->equip_count : 0;
+    int entry_count = 0, item_count = 0, i, j, has_cards = 0, ok = 0, first, any_fields = 0;
+    int fusions_present = 0, equips_present = 0;
     int tables_present[TABLE_COUNT] = { 0, 0 }, tables_exist[TABLE_COUNT] = { 0, 0 };
 
     if (!project || !out) return fail(why, why_size, "no project");
     docs = calloc((size_t)(count > 0 ? count : 1), sizeof *docs);
     bodies = calloc((size_t)(pool_count > 0 ? pool_count : 1), sizeof *bodies);
-    if (!docs || !bodies) { fail(why, why_size, "out of memory"); goto done; }
+    equip_docs = calloc((size_t)(equip_count > 0 ? equip_count : 1), sizeof *equip_docs);
+    if (!docs || !bodies || !equip_docs) { fail(why, why_size, "out of memory"); goto done; }
     for (i = 0; i < pool_count; i++) {
         const char *body = project->pools[i].body ? project->pools[i].body : "{}";
         bodies[i] = Json_Parse(body, error, sizeof error);
@@ -726,6 +808,27 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
             }
         }
         if (card_fields(docs, i) > 0) any_fields = 1;
+    }
+    /* The equip entries the editor set: each a card of the disc's, its body an object. */
+    for (i = 0; i < equip_count; i++) {
+        const ModProjectEquip *edit = &project->equips[i];
+        if (edit->card < 1 || edit->card > 722) {
+            snprintf(message, sizeof message, "equip card %d is not 1 to 722", edit->card);
+            fail(why, why_size, message);
+            goto done;
+        }
+        if (!edit->present) continue;
+        equip_docs[i] = Json_Parse(edit->body ? edit->body : "{}", error, sizeof error);
+        if (!equip_docs[i]) {
+            snprintf(message, sizeof message, "equip card %d body: %s", edit->card, error);
+            fail(why, why_size, message);
+            goto done;
+        }
+        if (Json_TypeOf(Json_Root(equip_docs[i])) != JSON_OBJECT) {
+            snprintf(message, sizeof message, "equip card %d body is not an object", edit->card);
+            fail(why, why_size, message);
+            goto done;
+        }
     }
     if (old) {
         old_doc = Json_Parse(old, error, sizeof error);
@@ -808,6 +911,23 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
                 } else {
                     add_fusions(&compact, &first, member, project);
                 }
+            } else if (name && strcmp(name, "equips") == 0 && !equips_present && first_named(root, member)) {
+                /* The editor's equip edits go here; a second "equips" is kept as it is. */
+                equips_present = 1;
+                if (Json_TypeOf(member) == JSON_STRING) {
+                    if (equips_edited(project)) {
+                        snprintf(message, sizeof message, "mod.json: \"equips\" names a file (%s)",
+                                 Json_String(member, ""));
+                        fail(why, why_size, message);
+                        goto done;
+                    }
+                    add_member(&compact, &first, name, member);
+                } else if (Json_TypeOf(member) != JSON_ARRAY) {
+                    fail(why, why_size, "mod.json: \"equips\" is not a list");
+                    goto done;
+                } else {
+                    add_equips(&compact, &first, member, project, equip_docs);
+                }
             } else if (name && strcmp(name, "name") == 0 && project->name) {
                 add_string_member(&compact, &first, "name", project->name);
             } else if (name && table_of(name) >= 0 && !tables_present[table_of(name)] &&
@@ -845,6 +965,7 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
         /* And the fusions after them, whether or not the file has "cards": an editor-made mod's is [] and
          * still leaves no place for them. */
         if (fusion_edited(project) && !fusions_present) add_fusions(&compact, &first, NULL, project);
+        if (equips_edited(project) && !equips_present) add_equips(&compact, &first, NULL, project, equip_docs);
     } else {
         add_string_member(&compact, &first, "id", project->id ? project->id : "");
         add_string_member(&compact, &first, "name", project->name ? project->name : "");
@@ -857,6 +978,7 @@ int ModProject_Merge(const char *old, const ModProject *project, JsonText *out, 
             if (table_edited(project, i)) add_table(&compact, &first, table_names[i], NULL, i, project, bodies);
         }
         if (fusion_edited(project)) add_fusions(&compact, &first, NULL, project);
+        if (equips_edited(project)) add_equips(&compact, &first, NULL, project, equip_docs);
     }
     JsonText_Add(&compact, "}");
     if (compact.failed) { fail(why, why_size, "out of memory"); goto done; }
@@ -876,8 +998,12 @@ done:
     for (i = 0; i < pool_count; i++) {
         if (bodies && bodies[i]) Json_Free(bodies[i]);
     }
+    for (i = 0; i < equip_count; i++) {
+        if (equip_docs && equip_docs[i]) Json_Free(equip_docs[i]);
+    }
     free(docs);
     free(bodies);
+    free(equip_docs);
     free(entries);
     free(items);
     return ok;

@@ -72,7 +72,7 @@ return function(app)
         y = y + w.row + gap // 2
         w:list("pick_found", x, y, room, math.max(height - y - gap, w.row), #found, function(i)
             return string.format("%03d  %s", found[i], app.project:disc(found[i]).name)
-        end, found[1])
+        end, #found > 0 and 1 or nil)
     end
 
     function screen.draw(top, width, height)

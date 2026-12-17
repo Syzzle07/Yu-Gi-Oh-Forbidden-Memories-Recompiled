@@ -21,6 +21,14 @@ typedef struct ModProjectPool { const char *key, *duelist, *pool, *body; } ModPr
 /* One fusion rule the editor set: the two cards of the pair (either order) and what they make, 0 to forbid it. */
 typedef struct ModProjectFusion { int a, b, result; } ModProjectFusion;
 
+/* One equip entry the editor set: `card` the disc equip card's number (1 to 722), `present` whether mod.json is to
+ * have the entry at all (0: the card's own entry is taken away), `body` a JSON object's text with the entry's
+ * members but "card" (it is written first), as the game reads them ("{}" for an entry of nothing but its card), and
+ * `own_at` the place (1-based) in the old file's "equips" list of the entry the editor's own: that entry is left
+ * out, and this one written after every other (0: none, as when the editor has no own entry of the card). The
+ * script decides it: the entry at that place is the one it reads as its own. */
+typedef struct ModProjectEquip { int card; int present; const char *body; int own_at; } ModProjectEquip;
+
 typedef struct ModProject {
     const char *id, *name;            /* written first when `old` is NULL; `name` also replaces the old one when
                                         not NULL */
@@ -36,6 +44,8 @@ typedef struct ModProject {
     int fusion_count;
     const int *fusion_removed;       /* results the editor took away (-1: every rule); may be NULL */
     int fusion_removed_count;        /* how many there are */
+    const ModProjectEquip *equips;    /* no card twice; may be NULL when equip_count is 0 */
+    int equip_count;
 } ModProject;
 
 /* The new mod.json in `out`, laid out by JsonText_Value (indent 0) and ended with a newline: 1, or 0 with why in
