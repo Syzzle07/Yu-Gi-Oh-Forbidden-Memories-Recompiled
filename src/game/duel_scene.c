@@ -182,6 +182,7 @@
 #endif
 #ifdef MEMORIES_PC
 #include "pc/cards/cards.h"
+#include "pc/cards/ai_guard.h"
 #include "pc/cards/tables.h"
 #include "pc/cards/rules.h"
 #include "pc/tower/tower.h"
@@ -2716,6 +2717,12 @@ void Duel_InitScene(void)
     gDuel_wOutcomeFlags = 0;
     gDuel_bSceneSubStep = 0;
     if (gDuel_bResumeFromAnimatedBattle != 1) {
+#ifdef MEMORIES_PC
+        /* A duel's start, not the return from an animated battle (which comes
+         * here too): the guard's counts, its line and its limit stay as the
+         * duel had them, or a trip would be forgotten after every battle. */
+        AiGuard_DuelStart();
+#endif
         if (gDuel_bOpponentID >= 0) {
 #ifdef MEMORIES_PC
             /* The disc has no block for a duelist a mod added, so its base's
@@ -5545,16 +5552,29 @@ void DuelScene_UpdateHandActions(void)
                 AiScript_Init(gFile_StagingBuffer.bytes);
                 return;
             }
-            if (AiScript_Run() != 0) {
-                /* s8 view: retail stores li -1, not li 255. */
-                gDuel_bAiSelectionCursor = -1;
-                gDuel_wAiHandStackPending = 0;
-                if (gAi_Selection.bytes[1] != 0) {
-                    gDuel_wAiHandStackPending = 1;
+            {
+                s32 result = AiScript_Run();
+#ifdef MEMORIES_PC
+                /* The AI guard (pc/cards/ai_guard.h): a decision that never
+                 * ends, from a looping script or a mod's hook, is ended here
+                 * with a simple legal play. */
+                if (result == 0) {
+                    AiGuard_Idle();
+                    if (!AiGuard_Tripped()) return;
+                    AiGuard_End(&result);
                 }
-                gDuel_wActionSubstate = 1;
-                Duel_ApplyAiHandSelection();
-                return;
+#endif
+                if (result != 0) {
+                    /* s8 view: retail stores li -1, not li 255. */
+                    gDuel_bAiSelectionCursor = -1;
+                    gDuel_wAiHandStackPending = 0;
+                    if (gAi_Selection.bytes[1] != 0) {
+                        gDuel_wAiHandStackPending = 1;
+                    }
+                    gDuel_wActionSubstate = 1;
+                    Duel_ApplyAiHandSelection();
+                    return;
+                }
             }
             return;
         case 1:
@@ -6279,6 +6299,16 @@ void DuelScene_UpdateFieldActions(void)
         switch (k) {
         case 0:
             a = AiScript_Run();
+#ifdef MEMORIES_PC
+            /* The AI guard (pc/cards/ai_guard.h), as in the hand's case 0.
+             * A play (2) is Ai_SelectFieldPlay's, taken as AiScript_PlayFieldCard's
+             * is: the action path below runs it. */
+            if (a == 0) {
+                AiGuard_Idle();
+                if (!AiGuard_Tripped()) return;
+                AiGuard_End(&a);
+            }
+#endif
             if (a == 0) {
                 return;
             }
