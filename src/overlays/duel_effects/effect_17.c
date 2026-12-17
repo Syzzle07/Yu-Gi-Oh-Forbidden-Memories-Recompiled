@@ -15,10 +15,9 @@
 #include "live_handler_data_semantic_views.h"
 #include "../../game/duel_effect_object_pool.h"
 #ifdef MEMORIES_PC
+#include "pc/duel_view/duel_view.h"
 /* A mod can show Dark Hole its own way (CardUse_HoleStays, src/pc/duel_view/duel_seams.c): the cards are then not sucked into the hole (they stay as they are, to be destroyed
  * together when it ends). */
-extern int CardUse_HoleStays(void);
-extern void CardUse_HoleDone(void);
 #define EFFECT17_MOVES (!CardUse_HoleStays())
 #define EFFECT17_END (CardUse_HoleStays() ? 0 : 180)   /* the picture is over: a mod's hole ends at once, the game's lingers 180 ticks */
 #else

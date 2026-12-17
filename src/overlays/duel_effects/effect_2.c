@@ -11,13 +11,12 @@
 #include "fallback_semantic_views.h"
 #include "fusion_attack_semantic_views.h"
 #ifdef MEMORIES_PC
+#include "pc/duel_view/duel_view.h"
 /* a mod's attack shows this effect over its direct attack without the slash (the two bands of light across the number, which cover it): the burst, its rings, the strips
  * and the flash stay. */
-extern int AttackAnim_Active(void);
 #define EFFECT2_SLASH (!AttackAnim_Active())
 #define EFFECT2_NUMBER (!AttackAnim_Active())   /* the number is a mod's own */
 #define EFFECT2_FLASH (!AttackAnim_Active())    /* no flash of the whole picture */
-extern int AttackAnim_Effect2Scale(void);   /* 4096: the effect's own size */
 #define EFFECT2_SCALE(x) (AttackAnim_Active() ? (s32)(x) * AttackAnim_Effect2Scale() / 4096 : (s32)(x))
 #else
 #define EFFECT2_SLASH 1

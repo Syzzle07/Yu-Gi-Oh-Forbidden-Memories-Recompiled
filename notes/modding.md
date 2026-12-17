@@ -195,7 +195,7 @@ checked as well, when it starts.
 | 32 | the release after v0.3.0 | a card's `finish`, a foil shimmer over the card in its big view ([The manifest](more-cards.md#the-manifest)) |
 | 33 | the release after v0.3.0 | a frame style's own font for the card's name: `title`'s `font` and `font_size` ([Card layout](#card-layout-repositioning-or-hiding-the-big-card-display)) |
 | 34 | the release after v0.3.0 | monster effects `battle_immunity` and `piercing`, and a face-up effect's `conditions` ([monster effects](monster-effects.md)) |
-| 36 | the release after v0.3.0 | `text_capture(host, 2)`: text only, the keys that are not text stay the game's; and the [duel seams](#the-duels-seams-taking-over-how-a-duel-is-shown-api-36), the places a mod can take over how a duel is shown, with the drawing they use (meshes, `Cards_ArtFile`, `CardLayout_Spec`, `FusionHelper_Step`) |
+| 36 | the release after v0.3.0 | `text_capture(host, 2)`: text only, the keys that are not text stay the game's; and the [duel seams](#the-duels-seams-taking-over-how-a-duel-is-shown-api-36), the places a mod can take over how a duel is shown, with what they use (`Cards_ArtFile`, `CardLayout_Spec`, `FusionHelper_Step`) |
 
 The FM Editor writes `min_api` on save as the lowest one of these that has
 everything the mod uses, never lowering one written higher, and its Mod
@@ -3013,10 +3013,8 @@ that burns, a damage number), draw the cards on the board and the flat cards
 itself (any look, any resolution, a model standing on the card), and change
 two rules (magic cards used from the hand on the field, traps that can only
 be Set). The seams say *when* and *what the game must wait for*; the mod draws
-with the game's own calls (`GsSortPoly`) or its own meshes (`GsSortMesh`,
-`src/pc/render/gl_mesh.h`: textured triangles at a depth in the ordering table,
-drawn by the OpenGL picture only), and finds a card's art file and layout with
-`Cards_ArtFile` and `CardLayout_Spec`.
+with the game's own calls (`GsSortPoly`), and finds a card's art file and
+layout with `Cards_ArtFile` and `CardLayout_Spec`.
 
 **Who owns a seam.** Hooks chain (the one applied last is called first, its
 `original` leads to the one before), but the seams of a group are one

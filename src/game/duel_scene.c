@@ -314,7 +314,6 @@ static void CardLayout_DrawHandCell(const SpritePrim *src, u32 attribute, s32 x,
 #include "pc/cards/cards.h"
 #include "pc/cards/tables.h"
 #include "pc/duel_view/fusion_anim.h"
-int CardUse_BumpToZone(DisplayObject *object);   /* a mod's (a seam) */
 /* A pair of a fusion chain that a mod's Polymerization shows as one animation goes by quickly and without a sound. */
 /* The preview card's fade (not shown under the animation) goes in one step. */
 #define CHAIN_RAMP (FusionAnim_Fast() ? 64 : 8)
@@ -1090,16 +1089,6 @@ void DisplayObject_SetResourceVariantFromSign(
  * scratchpad records typed, those stores are struct references too, the
  * reads stay put, and every offset this function touches is a member. */
 #ifdef MEMORIES_PC
-static void Duel_DrawCardFrame_stock(DisplayObject *object, GsOT *ordering_table, s32 screen_x, s32 screen_y);
-
-/* A mod may draw the card itself, from the pieces the game's own code makes of it. */
-void Duel_DrawCardFrame(DisplayObject *object, GsOT *ordering_table, s32 screen_x, s32 screen_y) {
-    if (!DuelView_FlatCard(object, (s32)ordering_table, screen_x, screen_y,
-                          (void (*)(struct DisplayObject *, int, int, int))Duel_DrawCardFrame_stock)) {
-        Duel_DrawCardFrame_stock(object, ordering_table, screen_x, screen_y);
-    }
-}
-
 static void Duel_DrawCardFrame_stock(DisplayObject *object, GsOT *ordering_table, s32 screen_x, s32 screen_y) {
 #else
 void Duel_DrawCardFrame(DisplayObject *object, GsOT *ordering_table, s32 screen_x, s32 screen_y) {
@@ -1497,6 +1486,16 @@ void Duel_DrawCardFrame(DisplayObject *object, GsOT *ordering_table, s32 screen_
         }
     }
 }
+
+#ifdef MEMORIES_PC
+/* A mod may draw the card itself, from the pieces the game's own code makes of it. */
+void Duel_DrawCardFrame(DisplayObject *object, GsOT *ordering_table, s32 screen_x, s32 screen_y) {
+    if (!DuelView_FlatCard(object, (s32)ordering_table, screen_x, screen_y,
+                          (void (*)(struct DisplayObject *, int, int, int))Duel_DrawCardFrame_stock)) {
+        Duel_DrawCardFrame_stock(object, ordering_table, screen_x, screen_y);
+    }
+}
+#endif
 
 void Duel_DrawCardAtOutputPosition(DisplayObject *object, GsOT *ordering_table)
 {
