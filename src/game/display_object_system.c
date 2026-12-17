@@ -1066,16 +1066,6 @@ s32 DisplayObjectStream_ConfigureRotation(
  * carry no code: one is a scheduling barrier and the others only add the
  * loop-depth weight that keeps the retail register assignment. */
 #ifdef MEMORIES_PC
-/* The card frame's exact-place scope (card_precise.h) ends here, whichever
- * return the drawing took. */
-static void render_sprite_sheet(DisplayObject *object, GsOT *ordering_table, s32 depth);
-
-void DisplayObject_RenderSpriteSheet(DisplayObject *object, GsOT *ordering_table, s32 depth)
-{
-    render_sprite_sheet(object, ordering_table, depth);
-    Pgxp_CardEnd();
-}
-
 static void render_sprite_sheet(DisplayObject *object, GsOT *ordering_table, s32 depth)
 #else
 void DisplayObject_RenderSpriteSheet(DisplayObject *object, GsOT *ordering_table, s32 depth)
@@ -1417,6 +1407,16 @@ void DisplayObject_RenderSpriteSheet(DisplayObject *object, GsOT *ordering_table
         }
     }
 }
+
+#ifdef MEMORIES_PC
+/* The card frame's exact-place scope (card_precise.h) ends here, whichever
+ * return the drawing took. */
+void DisplayObject_RenderSpriteSheet(DisplayObject *object, GsOT *ordering_table, s32 depth)
+{
+    render_sprite_sheet(object, ordering_table, depth);
+    Pgxp_CardEnd();
+}
+#endif
 
 #include "model_record_tables.h"
 
