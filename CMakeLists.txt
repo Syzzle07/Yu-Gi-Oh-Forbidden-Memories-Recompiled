@@ -935,6 +935,21 @@ if(BUILD_TESTING)
         target_compile_options(memories_disc_equips_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME pc_disc_equips COMMAND memories_disc_equips_test)
+    # The AI guard's ends and counts (src/pc/cards/ai_guard.c), with the game's
+    # fallback AI and a save state stood in for. --gc-sections drops what the
+    # test does not reach, with its references. fs.c is the shared env helper
+    # on Windows (getenv in ai_guard.c), as the other tests that compile it
+    # do: the PE linker resolves all its symbols before GC, so the ones the
+    # test never reaches must be there too, and they are the same file's.
+    add_executable(memories_ai_guard_test tests/pc/ai_guard_test.c src/pc/cards/ai_guard.c
+        src/pc/guest/sha256.c src/pc/compat/fs.c)
+    target_include_directories(memories_ai_guard_test PRIVATE src)
+    if(NOT MSVC)
+        target_compile_options(memories_ai_guard_test PRIVATE -ffunction-sections -fdata-sections
+            -Wall -Wextra -Wpedantic -Werror)
+        target_link_options(memories_ai_guard_test PRIVATE -Wl,--gc-sections)
+    endif()
+    add_test(NAME pc_ai_guard COMMAND memories_ai_guard_test)
     # The test includes cards.c and relies on --gc-sections to drop the parts
     # that need the game and renderer. ELF linkers resolve symbols after GC;
     # the PE linker reports them before it, so this test is ELF-only.

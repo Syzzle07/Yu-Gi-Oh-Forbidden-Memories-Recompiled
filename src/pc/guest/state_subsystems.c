@@ -25,6 +25,7 @@
 #include "pc/cards/battle_models.h"
 #include "pc/cards/build_deck_fold.h"
 #include "pc/cards/fields.h"
+#include "pc/cards/ai_guard.h"
 #include "pc/text/language.h"
 #include "pc/text/text.h"
 #include "pc/platform/menu.h"
@@ -310,6 +311,7 @@ void Memories_StateSubsystems(MemoriesState *state)
     if (!Memories_StateLoading(state)) DeckMenu_ShopState(state);
     if (!Memories_StateLoading(state)) PackShop_State(state);
     Fields_State(state);
+    AiGuard_State(state); /* the AI script guard's counts; the game's own script state is in RAM */
     Tower_State(state); /* the other towers' progress lines; the rest is game data */
     TitleJump_State(state);
     TitleScreen_State(state);
