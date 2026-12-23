@@ -3253,6 +3253,20 @@ texture rounding), and the main menu save the corner below.
 After a resync (an overflowed record, a state load) a target's sides stay
 black until the next frame draws them.
 
+The same OpenGL pass gathers its work so that the picture and a target are not
+bound in turn for every primitive: `group_runs` for the game's own primitives,
+`mesh_flush` (`gl_mesh.inc`) for the textured meshes of mods. A mesh packet
+holds 13 triangles at most, so a mod's board is hundreds of them, each drawn
+into both. Meshes one after another in the ordering table are drawn as one
+batch, the picture's first; a primitive, a transfer or a new target draws what
+is gathered before itself, so the table's order holds. A duel with a mod's
+board of about 5,000 triangles and eight cards out takes 1.6 ms per replay
+instead of 13.0 in widescreen, and 0.8 instead of 2.9 at 4:3 (4x, 8x MSAA,
+NVIDIA). Without MSAA the window is identical (303 frames of two duels). With
+8x MSAA some hundred scattered pixels differ by 1 or 2 in 255, at 4:3 too;
+drawn packet by packet through the same code they do not. Why is not known;
+two runs of one build also differ by 1 in a few pixels now and then.
+
 A target made in the middle of a frame starts from what is already there:
 the software GPU seeds its scaled centre from VRAM's 1x words, the OpenGL
 pass copies the scaled picture, which still holds what was drawn there at

@@ -2,8 +2,12 @@
  * gl_picture.c, whose state it draws under: the picture's or a widescreen
  * target's framebuffer, the drawing area's clip and offset as the replay
  * has them where the marker word is found. The program, the images' textures
- * and the draw are here; what comes before a mesh in the record is flushed
- * first (flush_runs), so it lands in the table's order. */
+ * and the draw are here. Meshes one after another in the record are gathered
+ * (mesh_draw) and drawn together (mesh_flush): a packet holds 13 triangles at
+ * most, so a model is hundreds of them. What comes before the first in the
+ * record is flushed then (flush_runs), and the next primitive, transfer or new
+ * target draws what is gathered before itself, so all lands in the table's
+ * order. */
 #include "gl_mesh.h"
 
 #ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
@@ -90,6 +94,18 @@ static GLuint mesh_names[MESH_IMAGES];
 static unsigned mesh_generations[MESH_IMAGES];
 static int mesh_failed;
 
+/* The meshes gathered: a run is drawn in one go, under one clip, image and flags, into the picture (wide -1) or a
+ * widescreen target. */
+typedef struct {
+    size_t first, count;
+    int clip[4], wide;
+    unsigned image, flags;
+} MeshRun;
+static MeshGlVertex *mesh_vertices;
+static size_t mesh_vertex_count, mesh_vertex_room;
+static MeshRun *mesh_runs;
+static size_t mesh_run_count, mesh_run_room;
+
 static int mesh_make_program(void)
 {
     GLuint vs, fs, made;
@@ -170,14 +186,119 @@ static GLuint mesh_texture(unsigned image)
     return mesh_names[image];
 }
 
-/* One packet's triangles into the picture (target < 0) or a widescreen target,
- * under the state as the replay has it. `words` are the marker's data. */
+/* Room for `more` further items of `size` bytes in a list that grows. 0: out of memory, the list as it was. */
+static int mesh_room(void **list, size_t *room, size_t used, size_t more, size_t size)
+{
+    size_t wanted = *room ? *room : 1024;
+    void *grown;
+    if (used + more <= *room) return 1;
+    while (wanted < used + more) wanted *= 2;
+    grown = realloc(*list, wanted * size);
+    if (!grown) return 0;
+    *list = grown;
+    *room = wanted;
+    return 1;
+}
+
+static int mesh_joins(const MeshRun *run, int target, unsigned image, unsigned flags)
+{
+    return run->wide == target && run->image == image && run->flags == flags && run->clip[0] == state.clip_x1 &&
+           run->clip[1] == state.clip_y1 && run->clip[2] == state.clip_x2 && run->clip[3] == state.clip_y2;
+}
+
+/* The meshes gathered so far, in order: the picture's, then each target's, as group_runs does for the game's primitives.
+ * No mesh reads what another drew, so the two do not depend on each other. */
+static void mesh_flush(void)
+{
+    static MeshGlVertex *grouped;
+    static size_t grouped_room;
+    size_t i, used = 0, at = 0;
+    int target;
+    const size_t vertex_total = mesh_vertex_count, run_total = mesh_run_count;
+    mesh_vertex_count = mesh_run_count = 0; /* first: what is called below may flush */
+    if (!vertex_total || !mesh_room((void **)&grouped, &grouped_room, 0, vertex_total, sizeof(*grouped))) return;
+    for (target = -1; target < WIDE_TARGETS; target++) {
+        for (i = 0; i < run_total; i++) {
+            if (mesh_runs[i].wide != target) continue;
+            memcpy(grouped + used, mesh_vertices + mesh_runs[i].first, mesh_runs[i].count * sizeof(*grouped));
+            used += mesh_runs[i].count;
+        }
+    }
+    glEnable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_SRC_ALPHA);
+    gl_UseProgram(mesh_program);
+    gl_ActiveTexture(GL_TEXTURE0);
+    gl_Uniform1i(mesh_u_image, 0);
+    gl_BindBuffer(GL_ARRAY_BUFFER, mesh_buffer);
+    gl_BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(used * sizeof(*grouped)), grouped, GL_STREAM_DRAW);
+    gl_EnableVertexAttribArray(0);
+    gl_EnableVertexAttribArray(1);
+    gl_EnableVertexAttribArray(2);
+    gl_VertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, position));
+    gl_VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, texcoord));
+    gl_VertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, color));
+    for (target = -1; target < WIDE_TARGETS; target++) {
+        int origin_x = 0, origin_y = 0, bound = 0;
+        for (i = 0; i < run_total;) {
+            const MeshRun *const run = &mesh_runs[i];
+            size_t count = 0;
+            GLuint texture;
+            if (run->wide != target) {
+                i++;
+                continue;
+            }
+            /* Its neighbours in the target too: only the other target's runs lie between them. */
+            for (; i < run_total; i++) {
+                const MeshRun *const next = &mesh_runs[i];
+                if (next->wide != target) continue;
+                if (next->image != run->image || next->flags != run->flags ||
+                    memcmp(next->clip, run->clip, sizeof(run->clip))) {
+                    break;
+                }
+                count += next->count;
+            }
+            at += count;
+            texture = mesh_texture(run->image);
+            if (!texture) continue;
+            if (!bound) {
+                bound = 1;
+                if (target < 0) {
+                    gl_BindFramebuffer(GL_FRAMEBUFFER, picture_draw());
+                } else {
+                    gl_BindFramebuffer(GL_FRAMEBUFFER, wide[target].ms_fbo ? wide[target].ms_fbo : wide[target].fbo);
+                    origin_x = wide[target].x1;
+                    origin_y = wide[target].y1;
+                }
+                glViewport(-origin_x * scale, -origin_y * scale, SOFT_GPU_WIDTH * scale, SOFT_GPU_HEIGHT * scale);
+            }
+            scissor_words(run->clip[0], run->clip[1], run->clip[2], run->clip[3], origin_x, origin_y);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            gl_Uniform1i(mesh_u_added, (int)(run->flags & 31u));
+            gl_Uniform2f(mesh_u_swirl, (float)(short)((run->flags >> 8) & 0xFFFFu) / 2048.0f,
+                         (float)(run->flags >> 24) / 255.0f);
+            glDrawArrays(GL_TRIANGLES, (GLint)(at - count), (GLsizei)count);
+            stats.draws++;
+        }
+    }
+    gl_DisableVertexAttribArray(0);
+    gl_DisableVertexAttribArray(1);
+    gl_DisableVertexAttribArray(2);
+    gl_BindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, vram_texture);
+    gl_UseProgram(program);
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+}
+
+/* One packet's triangles for the picture (target < 0) or a widescreen target,
+ * under the state as the replay has it, gathered for mesh_flush. `words` are
+ * the marker's data. */
 static void mesh_draw(const uint32_t *words, size_t count, int target)
 {
-    static MeshGlVertex out[GL_MESH_MAX_VERTICES];
+    MeshGlVertex *out;
     unsigned vertex_total, flags, i, kept = 0;
-    GLuint texture;
-    int origin_x = 0, origin_y = 0;
+    MeshRun *run;
     if (scale < 2 || count < GL_MESH_HEADER_WORDS) return;
     vertex_total = words[1];
     flags = words[2];
@@ -185,6 +306,12 @@ static void mesh_draw(const uint32_t *words, size_t count, int target)
         return;
     }
     if (!mesh_make_program()) return;
+    if (vertex_count) flush_runs(); /* what came before it in the table is drawn first */
+    if (!mesh_room((void **)&mesh_vertices, &mesh_vertex_room, mesh_vertex_count, vertex_total, sizeof(*mesh_vertices)) ||
+        !mesh_room((void **)&mesh_runs, &mesh_run_room, mesh_run_count, 1, sizeof(*mesh_runs))) {
+        return;
+    }
+    out = mesh_vertices + mesh_vertex_count;
     for (i = 0; i + 2 < vertex_total; i += 3) {
         unsigned k;
         int ok = 1;
@@ -222,46 +349,21 @@ static void mesh_draw(const uint32_t *words, size_t count, int target)
         if (ok) kept += 3;
     }
     if (!kept) return;
-    flush_runs(); /* what came before it in the table is drawn first */
-    texture = mesh_texture(words[0]);
-    if (!texture) return;
-    if (target < 0) {
-        gl_BindFramebuffer(GL_FRAMEBUFFER, picture_draw());
-        glViewport(0, 0, SOFT_GPU_WIDTH * scale, SOFT_GPU_HEIGHT * scale);
-    } else {
-        gl_BindFramebuffer(GL_FRAMEBUFFER, wide[target].ms_fbo ? wide[target].ms_fbo : wide[target].fbo);
-        origin_x = wide[target].x1;
-        origin_y = wide[target].y1;
-        glViewport(-origin_x * scale, -origin_y * scale, SOFT_GPU_WIDTH * scale, SOFT_GPU_HEIGHT * scale);
+    run = mesh_run_count ? &mesh_runs[mesh_run_count - 1] : NULL;
+    if (!run || !mesh_joins(run, target, words[0], flags)) {
+        run = &mesh_runs[mesh_run_count++];
+        run->first = mesh_vertex_count;
+        run->count = 0;
+        run->clip[0] = state.clip_x1;
+        run->clip[1] = state.clip_y1;
+        run->clip[2] = state.clip_x2;
+        run->clip[3] = state.clip_y2;
+        run->wide = target;
+        run->image = words[0];
+        run->flags = flags;
     }
-    glEnable(GL_SCISSOR_TEST);
-    scissor_words(state.clip_x1, state.clip_y1, state.clip_x2, state.clip_y2, origin_x, origin_y);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_SRC_ALPHA);
-    gl_UseProgram(mesh_program);
-    gl_ActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    gl_Uniform1i(mesh_u_image, 0);
-    gl_Uniform1i(mesh_u_added, (int)(flags & 31u));
-    gl_Uniform2f(mesh_u_swirl, (float)(short)((flags >> 8) & 0xFFFFu) / 2048.0f, (float)(flags >> 24) / 255.0f);
-    gl_BindBuffer(GL_ARRAY_BUFFER, mesh_buffer);
-    gl_BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(kept * sizeof(MeshGlVertex)), out, GL_STREAM_DRAW);
-    gl_EnableVertexAttribArray(0);
-    gl_EnableVertexAttribArray(1);
-    gl_EnableVertexAttribArray(2);
-    gl_VertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, position));
-    gl_VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, texcoord));
-    gl_VertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, color));
-    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)kept);
-    gl_DisableVertexAttribArray(0);
-    gl_DisableVertexAttribArray(1);
-    gl_DisableVertexAttribArray(2);
-    gl_BindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindTexture(GL_TEXTURE_2D, vram_texture);
-    gl_UseProgram(program);
-    glDisable(GL_BLEND);
-    glDisable(GL_SCISSOR_TEST);
-    stats.draws++;
+    run->count += kept;
+    mesh_vertex_count += kept;
 }
 
 static void mesh_delete(void)
@@ -274,6 +376,7 @@ static void mesh_delete(void)
     if (mesh_program) gl_DeleteProgram(mesh_program);
     if (mesh_buffer) gl_DeleteBuffers(1, &mesh_buffer);
     mesh_program = mesh_buffer = 0;
+    mesh_vertex_count = mesh_run_count = 0;
     mesh_failed = 0;
 }
 
@@ -281,5 +384,6 @@ static void mesh_forget(void)
 {
     memset(mesh_names, 0, sizeof(mesh_names));
     mesh_program = mesh_buffer = 0;
+    mesh_vertex_count = mesh_run_count = 0;
     mesh_failed = 0;
 }
