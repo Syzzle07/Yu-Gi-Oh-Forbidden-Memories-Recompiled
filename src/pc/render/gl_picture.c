@@ -1443,9 +1443,12 @@ static int run_matches(const Run *run, int subtractive)
            run->wide == wide_now;
 }
 
+static void mesh_flush(void); /* the meshes gathered before the primitive (gl_mesh.inc) */
+
 static GlVertex *push_vertices(size_t n, int subtractive)
 {
     GlVertex *out;
+    mesh_flush();
     if (vertex_count + n > vertex_room) {
         size_t room = vertex_room ? vertex_room * 2 : 4096;
         GlVertex *more;
@@ -3189,6 +3192,7 @@ static void flush_runs(void)
      * that flushes them reads the copy, even when they drew nothing (a
      * degenerate or oversized polygon looked up and dropped). upload_vram. */
     if (scale >= 2) SoftGpu_CopyPatches();
+    mesh_flush(); /* meshes and primitives are never gathered at once: whichever there are */
     if (!vertex_count || scale < 2) {
         vertex_count = 0;
         run_count = 0;
