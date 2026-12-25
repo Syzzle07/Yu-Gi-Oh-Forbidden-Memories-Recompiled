@@ -4055,20 +4055,27 @@ extern void CardUse_FieldEnd(void);
  * zone, off the field). The big card window, the fade and the card flares of the step above are not made. */
 static void DuelScene_UpdateCardUseField(void)
 {
-    DisplayObject *p = gDisplayObject_apWorkSlots.slots[0];
+    DisplayObject *p;
     DuelCardRecord *slot;
     DuelEffectRequest *e;
     u8 state;
     static u16 ticks;
+    static int record;               /* the card's, and where it lies: an effect takes slots[0] for its own */
+    static s16 card_x, card_y, card_z;   /* (a ritual keeps the monster it summons there) */
 
     if ((gDuel_wSceneStateFlags & DUEL_SCENE_FLAG_INITIALIZED) == 0) {
         gDuel_wSceneStateFlags |= 0xC000;
-        slot = &gDuel_aCardRecords[p->kind_index.card_record_index];
+        p = gDisplayObject_apWorkSlots.slots[0];
+        record = p->kind_index.card_record_index;
+        card_x = p->xy.s.x;
+        card_y = p->xy.s.y;
+        card_z = p->field_34.h.z;
+        slot = &gDuel_aCardRecords[record];
         gDuel_wPlacementCardId = *(u16 *)&slot->card_id;
         if (p->resource_branch_index == CARD_TYPE_MAGIC) {
             gDuel_pActiveSideState->rank.pure_magic_used = gDuel_pActiveSideState->rank.pure_magic_used + 1;
         }
-        CardUse_FieldBegin(p->kind_index.card_record_index);
+        CardUse_FieldBegin(record);
         gDuel_bSceneSubStep = 1;
         ticks = 0;
     }
@@ -4094,7 +4101,7 @@ static void DuelScene_UpdateCardUseField(void)
     case 4:   /* the card's effect plays with the card on its zone */
         if ((state & DUEL_SCENE_SUBSTEP_STARTED) == 0) {
             gDuel_bSceneSubStep = state | DUEL_SCENE_SUBSTEP_STARTED;
-            gDuel_aCardRecords[p->kind_index.card_record_index].status.f.flags &= ~DUEL_CARD_FLAG_OCCUPIED;   /* the effects see the field without this card (Dark Hole takes every card on it): the card is a display here */
+            gDuel_aCardRecords[record].status.f.flags &= ~DUEL_CARD_FLAG_OCCUPIED;   /* the effects see the field without this card (Dark Hole takes every card on it): the card is a display here */
             DuelEffect_StartCardEffect((s16)gDuel_wPlacementCardId, 1);
             ticks = 0;
             return;
@@ -4103,12 +4110,12 @@ static void DuelScene_UpdateCardUseField(void)
         if (ticks < 4 || (gDuel_wCardEffectFlags != 0 && ticks < 900)) {
             return;
         }
-        slot = &gDuel_aCardRecords[p->kind_index.card_record_index];   /* the effect is over: the card goes, as a sprung trap does */
+        slot = &gDuel_aCardRecords[record];   /* the effect is over: the card goes, as a sprung trap does */
         slot->status.f.flags |= DUEL_CARD_FLAG_OCCUPIED;
         e = DuelEffect_CreateRequest(8);
-        e->x = p->xy.s.x;
-        e->y = p->xy.s.y;
-        e->z = p->field_34.h.z;
+        e->x = card_x;
+        e->y = card_y;
+        e->z = card_z;
         DuelCard_RemoveFromField(slot);
         SD_SEPlayFull(0x17);
         CardUse_FieldGone();
@@ -4141,7 +4148,8 @@ void DuelScene_UpdateCardUse(void)
         gDuel_bSceneSubStep = before;
         gDisplayObject_apWorkSlots.slots[1]->field_60.frames = 1;
     }
-    CardUse_HideVanilla();
+    /* From step 4 the game's big card is gone and the effect runs: the work slots are the effect's (a ritual leaves the monster it summoned in one), and hiding them would hide that. */
+    if ((gDuel_bSceneSubStep & 0xF) < 4) CardUse_HideVanilla();
 }
 #endif
 
