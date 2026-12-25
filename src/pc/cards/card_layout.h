@@ -241,7 +241,7 @@ const char *CardLayout_BackImagePath(int card_id);
 /* The style's optional 12x14 Library-grid cell image. */
 const char *CardLayout_LibraryIconPath(int card_id);
 
-/* Everything a face of `card_id` needs of its layout style in one call, for Duel View's compositor (src/pc/duel_view/card_face.c): the style the card wears, its frame
+/* Everything a face of `card_id` needs of its layout style in one call, for a mod that composes the card's face itself: the style the card wears, its frame
  * picture and the box it is made for, each part (CardLayout_Part), the stars', the digits' and the labels' pictures. A pure lookup: the state the big card's own drawing
  * keeps (CardLayout_SetCard) is saved and put back, so asking while a card is being drawn changes nothing. 0 (the rest not filled) when no style claims the card or its
  * mod's frames are off. */

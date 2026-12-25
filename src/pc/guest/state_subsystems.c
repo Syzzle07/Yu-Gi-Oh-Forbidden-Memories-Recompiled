@@ -25,8 +25,10 @@
 #include "pc/cards/battle_models.h"
 #include "pc/cards/build_deck_fold.h"
 #include "pc/cards/fields.h"
+#include "pc/cards/ai_guard.h"
 #include "pc/text/language.h"
 #include "pc/text/text.h"
+#include "pc/text/text_state.h"
 #include "pc/platform/menu.h"
 #include "pc/platform/title_screen.h"
 #include "pc/debug/crash.h"
@@ -196,6 +198,39 @@ static void texture_tags(MemoriesState *state)
     free(runs);
 }
 
+/* A load refuses a state whose packets do not fit here before it changes anything: without them the frame it goes on to
+ * would link into nothing, and DrawOTag end the game. Dropping that frame's list instead would mean unlinking the
+ * mods' packets from the game's tables in the loaded RAM. */
+int Memories_StateCompatiblePackets(const MemoriesState *state)
+{
+    size_t size;
+    const uint8_t *chunk = Memories_StateFindChunk(state, "mod-packets", &size);
+    uint32_t physical;
+    if (!chunk || size <= sizeof(physical)) return 1;
+    memcpy(&physical, chunk, sizeof(physical));
+    return Memories_ReserveModPackets(physical, (uint32_t)(size - sizeof(physical)));
+}
+
+/* The state point is before GsDrawOt: the frame's ordering tables still link into the mods' packet area (memory.h), so what
+ * is used of it goes with them. Mapped as it loads too: a new process has no mod that asked for it yet. */
+static void mod_packets(MemoriesState *state)
+{
+    size_t size;
+    if (!Memories_StateLoading(state)) {
+        uint32_t physical = Memories_ModPacketPhysical;
+        MemoriesStateField fields[] = {{&physical, sizeof(physical)}, {Memories_ModPacketBase, Memories_ModPacketsUsed()}};
+        if (Memories_ModPacketsUsed()) Memories_StateChunk(state, "mod-packets", fields, 2);
+    } else {
+        const uint8_t *chunk = Memories_StateFindChunk(state, "mod-packets", &size);
+        uint32_t physical;
+        Memories_ModPacketsFrame();
+        if (!chunk || size <= sizeof(physical)) return;
+        memcpy(&physical, chunk, sizeof(physical));
+        if (!Memories_RestoreModPackets(physical, chunk + sizeof(physical), (uint32_t)(size - sizeof(physical))))
+            fprintf(stderr, "memories-pc: state: no room for the mods' packet area\n");
+    }
+}
+
 /* The mod cards whose art went out last (cards.h, Cards_ArtShown): their records are
  * made when first seen, so a load in another run makes them again before the next
  * frame, and the pack finds them in VRAM by their bytes (texture_pack.c, rediscover).
@@ -229,6 +264,7 @@ void Memories_StateSubsystems(MemoriesState *state)
     /* An attack a model module's C set up is not the loaded state's
      * (model_modules.c): both backends' loads come through here. */
     if (Memories_StateLoading(state)) ModelRows_StateLoaded();
+    mod_packets(state);
     MemoriesStateField gpu[2], gte[1];
     LanguageChunk language;
     MemoriesStateField language_field = {&language, sizeof(language)};
@@ -256,6 +292,7 @@ void Memories_StateSubsystems(MemoriesState *state)
     card_art_shown(state);   /* after the tags: the made pictures are found again among the rest */
     Cards_RowScrollState(state); /* the Build Deck row's scroll, so a load shows the same letter */
     BuildDeckFold_State(state);  /* and which variant each of its rows shows */
+    TextState_Streams(state);    /* and the letters a text box has still to type */
     Memories_StateChunk(state, "gte", gte, 1);
     {
         /* The game's random seed (src/pc/rng.c, which `rand` and `srand`
@@ -310,6 +347,7 @@ void Memories_StateSubsystems(MemoriesState *state)
     if (!Memories_StateLoading(state)) DeckMenu_ShopState(state);
     if (!Memories_StateLoading(state)) PackShop_State(state);
     Fields_State(state);
+    AiGuard_State(state); /* the AI script guard's counts; the game's own script state is in RAM */
     Tower_State(state); /* the other towers' progress lines; the rest is game data */
     TitleJump_State(state);
     TitleScreen_State(state);

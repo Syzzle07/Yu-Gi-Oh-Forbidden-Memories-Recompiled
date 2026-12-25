@@ -562,15 +562,6 @@ void CardPreview_HandleResourceTransfer(FileTransferDescriptor *object, s32 mode
 #endif
 
 #ifdef MEMORIES_PC
-/* The card's exact-place scope (card_precise.h) ends here, whichever return
- * the drawing took. */
-static void card_preview_draw(DisplayObject *obj, GsOT *ordering_table);
-
-void CardPreview_DrawDetailPanel(DisplayObject *obj, GsOT *ordering_table) {
-    card_preview_draw(obj, ordering_table);
-    Pgxp_CardEnd();
-}
-
 static void card_preview_draw(DisplayObject *obj, GsOT *ordering_table) {
 #else
 void CardPreview_DrawDetailPanel(DisplayObject *obj, GsOT *ordering_table) {
@@ -1186,6 +1177,15 @@ void CardPreview_DrawDetailPanel(DisplayObject *obj, GsOT *ordering_table) {
     }
 #endif
 }
+
+#ifdef MEMORIES_PC
+/* The card's exact-place scope (card_precise.h) ends here, whichever return
+ * the drawing took. */
+void CardPreview_DrawDetailPanel(DisplayObject *obj, GsOT *ordering_table) {
+    card_preview_draw(obj, ordering_table);
+    Pgxp_CardEnd();
+}
+#endif
 
 #include "display_object.h"
 

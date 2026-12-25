@@ -33,6 +33,7 @@ from build_config import (
     TARGETS,
     game_sources,
     native_sources,
+    pointer_checked,
 )
 from direct_overlay_bridges import ENTRIES as DIRECT_OVERLAY_ENTRIES
 import model_gate_port
@@ -46,6 +47,7 @@ from guest_build import (
 )
 from llvm_guest import TranslationError, inspect, normalize, toolchain, translate
 from native_call_marshalling import emit_native_calls
+import script_functions
 
 SOFT_GPU = "src/pc/render/soft_gpu.c"
 # Renderer caches and decoded PNGs never enter 32-bit guest storage.
@@ -58,6 +60,10 @@ SOFT_GPU = "src/pc/render/soft_gpu.c"
 HOST_HEAP_UNITS = {
     "src/pc/render/texture_pack.c",
     "src/pc/render/gl_picture.c",
+    # The pictures card drawing loads: png_cache.c allocates on a worker thread, which may run while a state is
+    # saved or loaded, and neither's pixels belong in a state or in the guest's memory.
+    "src/pc/render/png_cache.c",
+    "src/pc/render/gl_mesh.c",
     "src/pc/mods/json.c",
     "src/pc/mods/overlap.c",
     "src/pc/cards/fusion_table.c",
@@ -98,6 +104,8 @@ HOST_HEAP_UNITS = {
     "src/pc/debug/recorder.c",
     "src/pc/debug/replay_file.c",
     "src/pc/mods/import.c",
+    # A mod's link to another game: a state loaded meanwhile must not take back what the other side was told.
+    "src/pc/mods/link.c",
     # Everything the thread of card_art_cache.c reaches: it runs while the game saves
     # and loads states, so no block of its may be a region. art.c decodes, resamples
     # and quantizes there; libpng and zlib are native libraries, not translated.
@@ -251,6 +259,7 @@ def compile_sources(jobs, ordinary, path_for, cc, flags, game_extra, args):
             ("-O2" if args.optimize and source in ordinary and flag == "-O0" else flag)
             for flag in flags
         ]
+        emit_flags = pointer_checked(source, emit_flags)
         command = [
             cc,
             *emit_flags,
@@ -1056,6 +1065,11 @@ def main():
 
     if compile_sources(jobs, ordinary, path_for, cc, flags, game_extra, args):
         return 1
+    # What scripts are told of the game's functions (yfm.game) has to be what this build gives them.
+    wrong = script_functions.changed(build / "raw")
+    if wrong:
+        raise SystemExit("src/pc/mods/script_functions.inc is out of date: run tools/pc/script_functions.py "
+                         f"{build / 'raw'}\n  " + "\n  ".join(wrong))
     print(
         f"Emitted {len(jobs)} units ({len(ordinary)} ordinary runtime helpers)",
         flush=True,

@@ -191,7 +191,7 @@ static inline int SoftGpu_FadeOf(uint32_t half)
 {
     return (half & SOFT_GPU_FADE) ? (int)(half & 0xff) : 0;
 }
-/* Duel View's attack (attack_anim.c): a card burning away takes the art or the model a mod stands on it with it. The picture's rectangles (screen units, as a GTE result, before the
+/* A mod's attack: a card burning away takes the art or the model stood on it with it. The picture's rectangles (screen units, as a GTE result, before the
  * drawing offset), each with an amount of fade (0 to 255): a banked textured polygon whose middle is in one fades by at least that. Set every tick; none clears them. */
 typedef struct {
     int x0, y0, x1, y1, amount;

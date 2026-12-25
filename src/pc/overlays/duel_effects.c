@@ -57,7 +57,7 @@ void Memories_DuelEffectControl(short id, short state, int buffer, DuelEffectReq
     }
     LOG(LOG_DUEL_EFFECTS, "id=%d state=%d buffer=%08x payload=%d,%d,%d damage=%d",
         id, state, (unsigned)buffer, request->x, request->y, request->z, request->number);
-    if ((id == 1 || id == 0 || id == 4) && (fusion = FusionAnim_Effect()) != 0) { /* Duel View's fusion animation shows the fusion and equip instead */
+    if ((id == 1 || id == 0 || id == 4) && (fusion = FusionAnim_Effect()) != 0) { /* a mod's fusion animation shows the fusion and equip instead */
         request->progress = 1;
         gDuelEffect_bRequestFinished = 1;
         return;

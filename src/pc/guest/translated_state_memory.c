@@ -5,6 +5,7 @@
 #include "translated_state_symbols.h"
 #include "translated_state_memory.h"
 #include "translated_runtime.h"
+#include "low_memory.h"
 #include "state_io.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,21 +94,30 @@ static void describe_live(char *out, size_t size, const char *what, const GuestR
     snprintf(out, size, "%s 0x%08x+0x%llx (flags 0x%x, identity %016llx)", what, region->guest,
              (unsigned long long)region->length, region->flags, (unsigned long long)region->identity);
 }
+/* The mods' packet area (memory.h), which only a session whose mods asked for it has, and not always of one size: a
+ * load could not ask for the same one here. What is used of it is a chunk of its own (state_subsystems.c). A mod's own
+ * mapping there has its flag. */
+static int mod_packets(const GuestRuntimeRegion *region)
+{
+    return !region->flags && region->guest >= MEMORIES_GUEST_RAM + MEMORIES_MOD_PACKETS_FIRST &&
+           region->guest < MEMORIES_GUEST_RAM + MEMORIES_MOD_PACKETS_LAST;
+}
 int Memories_NativeMemorySave(MemoriesState *state)
 {
-    unsigned count = GuestRuntime_RegionCount() + 1;
-    SavedRegion *saved = calloc(count, sizeof(*saved));
-    MemoriesStateField *fields = calloc(count + 2, sizeof(*fields));
+    unsigned live = GuestRuntime_RegionCount(), count = 0;
+    SavedRegion *saved = calloc((size_t)live + 1, sizeof(*saved));
+    MemoriesStateField *fields = calloc((size_t)live + 3, sizeof(*fields));
     size_t field_count = 2;
     if (!saved || !fields) { free(saved); free(fields); return -1; }
-    fields[0] = (MemoriesStateField){&count, sizeof(count)};
-    fields[1] = (MemoriesStateField){saved, count * sizeof(*saved)};
-    for (unsigned i = 0; i + 1 < count; ++i) {
+    for (unsigned i = 0; i < live; ++i) {
         const GuestRuntimeRegion *region = GuestRuntime_Region(i);
-        saved[i] = (SavedRegion){region->host, region->length, region->identity, region->guest, region->flags};
+        if (mod_packets(region)) continue;
+        saved[count++] = (SavedRegion){region->host, region->length, region->identity, region->guest, region->flags};
         if (stored(region->flags)) fields[field_count++] = (MemoriesStateField){(void *)region->host, region->length};
     }
-    saved[count - 1] = (SavedRegion){(uintptr_t)GuestRuntime_Memory(), sizeof(MemoriesMemory), REGIONS_FORMAT, 0x80000000u, 0};
+    saved[count++] = (SavedRegion){(uintptr_t)GuestRuntime_Memory(), sizeof(MemoriesMemory), REGIONS_FORMAT, 0x80000000u, 0};
+    fields[0] = (MemoriesStateField){&count, sizeof(count)};
+    fields[1] = (MemoriesStateField){saved, count * sizeof(*saved)};
     Memories_StateChunk(state, "arm64-regions", fields, field_count);
     free(fields); free(saved);
     return (state->file ? ferror(state->file) != 0 : Memories_StateMemoryFailed(state)) ? -1 : 0;
@@ -417,13 +427,28 @@ size_t Memories_NativeMemoryUncarried(MemoriesNativeMemoryState *pending, uintpt
             missing += Memories_NativeSymbolsScan(pending->payload[i], pending->saved[i].length, old_image, 0, 1);
     return missing;
 }
+/* The low memory region (low_memory.h): the mods' names and texts. */
+static int low_memory(const SavedRegion *saved)
+{
+#ifdef MEMORIES_LOW_MEMORY
+    return (saved->flags & MEMORIES_REGION_MAPPING) && saved->guest == MEMORIES_LOW_MEMORY_BASE;
+#else
+    (void)saved;
+    return 0;
+#endif
+}
 /* Copy only guest game globals and managed heap payloads. Subsystems keep
- * explicit serializers; OS objects in native globals are never copied. */
+ * explicit serializers; OS objects in native globals are never copied. The low
+ * memory region stays this run's: what points into it is the port's (a card's
+ * name, the region's own list of free blocks), is not in the state either, and
+ * a run that changed a card's name (the in-game editor) laid the region out in
+ * another way. A text box that was reading there has its letters in the state
+ * (text_state.h). */
 void Memories_NativeMemoryRestorePayloads(MemoriesNativeMemoryState *pending,
                                          uintptr_t old_image, uintptr_t new_image, size_t old_size)
 {
     for (unsigned i = 0; i < pending->count; ++i) {
-        if (!pending->payload[i]) continue;
+        if (!pending->payload[i] || low_memory(&pending->saved[i])) continue;
         void *host = (void *)pending->current[i];
         memcpy(host, pending->payload[i], pending->saved[i].length);
         Memories_NativeMemoryRelocate(pending, host, pending->saved[i].length, old_image, new_image, old_size, 0);

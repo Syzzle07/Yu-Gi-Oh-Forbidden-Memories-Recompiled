@@ -1,7 +1,7 @@
 /* The places where the duel's presentation, and two of its rules, can be taken over by a mod. Each function here is
  * called by the game where it would draw or decide something, and on its own gives the answer that leaves the game as it
- * is: a mod replaces the ones it wants with host->hook (host->symbol finds them by name). Modern Duel takes all of them.
- * What each answer means is beside it. */
+ * is: a mod replaces the ones it wants with host->hook (host->symbol finds them by name). What each one is for, and who
+ * owns a group, is in notes/modding.md ("The duel's seams"). */
 #include "duel_view.h"
 #include "pc/cards/rules.h"
 #include "pc/mods/events.h"

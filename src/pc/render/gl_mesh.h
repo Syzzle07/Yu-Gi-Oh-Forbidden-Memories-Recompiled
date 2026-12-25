@@ -8,7 +8,7 @@
  * which the collector copies into the frame's words in order (GsSortMesh,
  * libgs.c), the software GPU skips (soft_gpu.c, SoftGpu_MeshWords), and the
  * OpenGL replay draws where it finds it (gl_picture.c, gl_mesh.inc). At 1x
- * nothing is drawn: Duel View needs the OpenGL picture.
+ * nothing is drawn: a mesh needs the OpenGL picture.
  *
  * The marker word is command 0 (a NOP to the console), 0xD1, and the number
  * of words that follow. Those are: the image's handle, the vertex count (a
@@ -81,6 +81,6 @@ void GlMesh_ImageFree(unsigned image);
 /* The image's data (NULL if it holds none) for the replay; `generation` changes
  * whenever its pixels do. */
 const uint8_t *GlMesh_ImagePixels(unsigned image, int *width, int *height, unsigned *generation);
-/* Handles freed since the last call, for the replay to delete their textures. */
+/* One past the highest handle handed out: how far the replay looks for freed images whose textures are to go. */
 unsigned GlMesh_ImageCount(void);
 #endif

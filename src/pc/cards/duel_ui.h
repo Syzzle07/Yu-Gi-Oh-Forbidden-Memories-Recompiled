@@ -21,11 +21,15 @@ typedef struct {
 } DisplayObjectCapture;
 extern DisplayObjectCapture *DisplayObject_Capture;
 /* While set along with it, the pieces of a turned card (DisplayObject_SubmitPacket's mode 0xF, the projected ones)
- * are kept as well (Duel View draws the card itself, pc/duel_view/duel_view.c). */
+ * are kept as well (a mod draws the card itself). */
 extern int DisplayObject_CaptureProjected;
 
 /* Duel_InitScene: the mods' "ui" read again for this duel. */
 void DuelUi_Prepare(void);
+/* editor_data.c: reload "ui" after a Save without repeating load notes. */
+void DuelUi_Refresh(void);
+/* sdl.c: UI_LP_OPPONENT, UI_LP_PLAYER, UI_FIELD at picture (x, y), or -1. */
+int DuelUi_ElementAt(int x, int y);
 /* DisplayObject_RenderSpriteSheetList: 1 when it drew the object (or hid
  * it) itself, 0 for the game to draw it. */
 int DuelUi_RenderObject(DisplayObject *object, s32 ot, s32 depth);

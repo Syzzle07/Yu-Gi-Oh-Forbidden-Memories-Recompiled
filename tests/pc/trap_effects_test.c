@@ -43,10 +43,10 @@ void MonsterEffects_TrapPlayed(int card, int side) { (void)card; (void)side; }
 void MonsterEffects_TrapPresented(int card, int side) { (void)card; (void)side; }
 void MonsterEffects_AttackTrapPlayed(int card, int side) { played_card = card; played_side = side; }
 void MonsterEffects_TrackBattleParticipants(int attacker, int defender) { (void)attacker; (void)defender; }
-/* Duel View's seams in the trap step (src/pc/duel_view/card_use_anim.c): nothing is presented here. */
+/* The seams in the trap step: nothing is presented here. */
 void CardInfo_Announce(int id, int side, int record) { (void)id; (void)side; (void)record; }
 void CardUse_BeginTrap(int index) { (void)index; }
-int CardUse_TrapHeld(void) { return 0; }
+int CardUse_TrapHeld(void) { return 1; }
 int CardUse_TrapRemoved(int x, int y, int z) { (void)x; (void)y; (void)z; return 0; }
 int CardUse_KeepsCamera(void) { return 0; }
 void CardUse_TrapDone(void) {}
