@@ -188,6 +188,7 @@ static char unknown[MAX_UNKNOWN][MAX_LINE];
 static int unknown_count;
 static Named *named;
 static int named_count, named_capacity, named_error;
+static unsigned named_changes = 1;   /* counts up whenever a named entry comes, goes or moves */
 #define OVERLAY_MAX 8192   /* a replay's named values: 256 mods at 32 options each, and the order and the choice */
 #define MASK_MAX 1024
 /* A replay's hold on the named settings (settings.h, Settings_OverrideNamed): its values and the prefixes under
@@ -250,9 +251,25 @@ static int parse_value(const char *text, int *value)
 /* The named entry for a key, made if it is missing and there is room. */
 static Named *find_named(const char *key, int make)
 {
+    /* Mods read their settings hundreds of times a frame: where a key was found last is tried first, and one
+     * that is missing is remembered until a key comes or goes (named_changes). */
+    static struct { char key[MAX_KEY]; int index; unsigned changes; } last[256];
+    const size_t length = strlen(key);
+    unsigned hash = 5381, slot;
+    size_t at;
     int i;
-    for (i = 0; i < named_count; i++) {
-        if (!strcmp(named[i].key, key)) return &named[i];
+    for (at = 0; at < length; at++) hash = hash * 33 + (unsigned char)key[at];
+    slot = (hash ^ hash >> 8 ^ hash >> 16) % 256;
+    if (last[slot].changes == named_changes && !strcmp(last[slot].key, key)) {
+        if (last[slot].index >= 0) return &named[last[slot].index];
+    } else {
+        for (i = 0; i < named_count && strcmp(named[i].key, key); i++) {}
+        if (length < MAX_KEY) {
+            memcpy(last[slot].key, key, length + 1);
+            last[slot].index = i < named_count ? i : -1;
+            last[slot].changes = named_changes;
+        }
+        if (i < named_count) return &named[i];
     }
     if (!make) return NULL;
     if (strlen(key) >= MAX_KEY) { named_error = 1; return NULL; }
@@ -268,6 +285,7 @@ static Named *find_named(const char *key, int make)
     }
     snprintf(named[named_count].key, MAX_KEY, "%s", key);
     named[named_count].value = 0;
+    named_changes++;
     return &named[named_count++];
 }
 
@@ -345,6 +363,7 @@ void Settings_Load(void)
     char line[MAX_LINE];
     int id;
     unknown_count = named_count = named_error = 0;
+    named_changes++;
     for (id = 0; id < SET_COUNT; id++) values[id] = stored[id] = info[id].def;
     memset(pending_set, 0, sizeof(pending_set));   /* what a hold kept back is gone with the values it was to change */
     file = fopen(settings_path(), "r");
@@ -622,6 +641,7 @@ static void remove_stored(const char *key)
     if (!entry) return;
     memmove(entry, entry + 1, (size_t)(named + named_count - (entry + 1)) * sizeof(*entry));
     named_count--;
+    named_changes++;
 }
 
 void Settings_RemoveNamed(const char *key)

@@ -462,13 +462,23 @@ static FILE *host_open_data(const MemoriesModHost *host, const char *relative, c
     return file;
 }
 
+/* Whether a variable may give a mod's setting at all; asked for every setting a mod reads. */
+static int environment_may_set(void)
+{
+#ifdef _WIN32
+    return Memories_ModEnvironment();
+#else
+    return 1;
+#endif
+}
+
 static int host_setting(const MemoriesModHost *host, const char *key, int fallback)
 {
     Mod *mod = owner(host);
     char name[256];
     const char *text;
     if (!mod || !key || !*key) return fallback;
-    text = environment_name(name, sizeof(name), mod->id, key) ? getenv(name) : NULL;
+    text = environment_may_set() && environment_name(name, sizeof(name), mod->id, key) ? getenv(name) : NULL;
     if (text && *text) return (int)strtol(text, NULL, 0);
     if (!setting_key(name, sizeof(name), mod->id, key)) return fallback;
     return Settings_GetNamed(name, fallback);

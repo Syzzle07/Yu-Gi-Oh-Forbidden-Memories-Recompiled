@@ -222,6 +222,23 @@ char *Memories_Getenv(const char *name)
     return result;
 }
 
+static volatile LONG mod_environment = -1;   /* -1 not looked at yet */
+
+int Memories_ModEnvironment(void)
+{
+    static const wchar_t prefix[] = L"MEMORIES_MOD_";
+    LONG found = mod_environment;
+    wchar_t *all, *at;
+    if (found >= 0) return (int)found;
+    all = GetEnvironmentStringsW();
+    if (!all) return 1;
+    found = 0;
+    for (at = all; *at && !found; at += wcslen(at) + 1) found = !_wcsnicmp(at, prefix, wcslen(prefix));
+    FreeEnvironmentStringsW(all);
+    InterlockedExchange(&mod_environment, found);
+    return (int)found;
+}
+
 int Memories_Setenv(const char *name, const char *value, int overwrite)
 {
     wchar_t *wide_name, *wide_value;
@@ -232,6 +249,7 @@ int Memories_Setenv(const char *name, const char *value, int overwrite)
     if (!wide_name) return -1;
     wide_value = Memories_Utf8ToWide(value);
     result = wide_value ? _wputenv_s(wide_name, wide_value) : EILSEQ;
+    InterlockedExchange(&mod_environment, -1);
     free(wide_name); free(wide_value);
     if (result) { errno = result; return -1; }
     return 0;
